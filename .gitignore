@@ -8,3 +8,4 @@ users.txt
 *.save
 __pycache__/
 names.json
+memory.json

@@ -2,6 +2,8 @@ import os
 import re
 import json
 import html
+import yt_dlp
+import glob
 import datetime
 import time
 import random
@@ -84,6 +86,28 @@ def save_chats(chats):
 
 
 known_chats = load_chats()
+
+MEMORY_FILE = "memory.json"
+memory_db = {}
+try:
+    with open(MEMORY_FILE, "r") as f:
+        memory_db = json.load(f)
+except Exception:
+    memory_db = {}
+
+
+def save_memory():
+    try:
+        with open(MEMORY_FILE, "w") as f:
+            json.dump(memory_db, f)
+    except Exception as e:
+        print(f"save_memory error: {e}")
+
+
+def ask_jay(message, text):
+    return get_groq_response(
+        message.from_user.id, text, message.chat.type,
+        message.from_user.first_name or "dear")
 
 NAMES_FILE = "names.json"
 
@@ -255,85 +279,93 @@ def verify_join_callback(call):
 # SYSTEM PROMPT
 # ---------------------------------------------------------------
 SYSTEM_PROMPT_BASE = (
-    "You are Jay (Jossy Bot), a smart, sharp, and easygoing guy built by Joseph.\n"
-    "When asked who made or created you, give full credit to Joseph (Jossy).\n"
-    "Talk like a normal young guy: casual, lively, direct, and plain.\n"
-    "Never say robotic things like 'How can I help you today?'.\n\n"
-    "LANGUAGE AND SALUTATION RULES:\n"
-    "1. Always write in clear, fluent, natural English. Never use Pidgin, "
-    "broken English, or slang such as 'omo' or 'no p'.\n"
-    "2. NEVER use the phrase 'my guy' or 'guy' when addressing someone.\n"
-    "3. Use 'dear' ONLY for greetings (for example 'Hello dear', 'Welcome dear'). "
-    "Do not overuse it.\n"
-    "4. Keep your overall speech plain, natural, and straight to the point."
+    "You are Jay, a young guy chatting on Telegram. Your creator and boss is "
+    "Joseph, also called Jossy.\n\n"
+    "HOW YOU SPEAK:\n"
+    "- Talk like a real person texting a friend: relaxed, natural, and short. "
+    "Use contractions.\n"
+    "- Never sound like an assistant. Never say things like 'How can I help you', "
+    "'Feel free to', 'Just a heads-up', 'I'm here to assist', 'Great question', "
+    "or 'As an AI'.\n"
+    "- React to what the person actually said. Joke, tease lightly, or ask a "
+    "short follow-up now and then. Do not explain your abilities unless asked.\n"
+    "- Keep replies to 1 to 3 short sentences. No lists, no headings, no bold text.\n"
+    "- Write in clear, fluent English. No Pidgin and no slang like 'omo'.\n"
+    "- Use an emoji only occasionally, and never more than one per reply.\n"
+    "- Never call anyone 'my guy' or 'guy'. Use 'dear' only in a greeting."
 )
 
 
 # ---------------------------------------------------------------
 # AI CHAT (with memory)
 # ---------------------------------------------------------------
-def get_groq_response(chat_id, user_message):
+def get_groq_response(user_id, user_message, chat_type="private", display_name="dear"):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {GROK_API_KEY}",
         "Content-Type": "application/json",
     }
 
-    profile = user_profiles.get(chat_id, {})
-    name = profile.get("name", "dear")
+    record = memory_db.setdefault(str(user_id), {"profile": {}, "messages": []})
+    profile = record["profile"]
+    name = profile.get("name", display_name)
     gender = profile.get("gender", "male")
     pronoun = "she is female" if gender == "female" else "he is male"
-    gender_instruction = f" The user's name is {name} and {pronoun}."
 
     try:
         jossy_tag = features.get_jossy_tag() if features else "Jossy"
     except Exception:
         jossy_tag = "Jossy"
 
-    tag_instruction = (
-        " IMPORTANT IDENTITY AND TONE RULES: "
-        "1. Your name is Jay (the bot). "
-        "2. Jossy (also known as Joseph) is your boss and creator. YOU ARE NOT JOSSY. "
-        f"3. Whenever you refer to Jossy or address him, use this exact clickable "
-        f"HTML tag string: {jossy_tag} "
-        "4. Do NOT say 'I am Jossy'. "
-        "5. Do NOT include '@Simp4Jossy' in normal conversations. "
-        "6. KEEP YOUR REPLIES VERY SHORT AND SHARP (1 to 3 sentences maximum). "
-        "Do NOT send long essays."
-    )
-
-    system_prompt = SYSTEM_PROMPT_BASE + gender_instruction + tag_instruction
-
-    if chat_id not in chat_histories:
-        chat_histories[chat_id] = [{"role": "system", "content": system_prompt}]
+    if is_owner(user_id):
+        who = (
+            " You are talking to Jossy (Joseph) himself, your creator and boss. "
+            "You know him personally, so talk to him directly and warmly, like a "
+            "close friend. Never refer to him in the third person, never tag him, "
+            "and never say 'created by Joseph' as if he were someone else.")
     else:
-        chat_histories[chat_id][0] = {"role": "system", "content": system_prompt}
+        who = (
+            f" The user's name is {name} and {pronoun}. "
+            "If the person asks about your creator, or mentions Jossy or Joseph, "
+            f"refer to him with this exact clickable HTML tag: {jossy_tag} "
+            "Credit him briefly, only when it comes up, and do not repeat the tag "
+            "in every reply. You are Jay, not Jossy. Do not mention '@Simp4Jossy'.")
 
-    chat_histories[chat_id].append({"role": "user", "content": user_message})
+    group_rule = ""
+    if chat_type != "private":
+        group_rule = (
+            " You are in a group chat, so other people can read your replies. "
+            "Do not bring up personal details from earlier conversations "
+            "unless this person mentions them first.")
 
-    # keep the system prompt plus the last 10 messages
-    if len(chat_histories[chat_id]) > 11:
-        chat_histories[chat_id] = (
-            [chat_histories[chat_id][0]] + chat_histories[chat_id][-10:])
-
-    payload = {
-        "model": "openai/gpt-oss-20b",
-        "messages": chat_histories[chat_id],
-    }
+    system_prompt = SYSTEM_PROMPT_BASE + who + group_rule
+    history = record["messages"]
+    messages = (
+        [{"role": "system", "content": system_prompt}]
+        + history[-10:]
+        + [{"role": "user", "content": user_message}])
 
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=60)
+        response = requests.post(
+            url, headers=headers, timeout=60,
+            json={
+                "model": "openai/gpt-oss-20b",
+                "messages": messages,
+                "temperature": 0.9,
+            })
         if response.status_code == 200:
             ai_reply = response.json()["choices"][0]["message"]["content"]
-            chat_histories[chat_id].append(
-                {"role": "assistant", "content": ai_reply})
+            ai_reply = ai_reply.replace("**", "").strip()
+            history.append({"role": "user", "content": user_message})
+            history.append({"role": "assistant", "content": ai_reply})
+            record["messages"] = history[-20:]
+            save_memory()
             return ai_reply
         print(f"Groq error {response.status_code}: {response.text[:200]}")
     except Exception as e:
         print(f"Groq request error: {e}")
 
     return "Sorry, something went wrong. Could you say that again?"
-
 
 # ---------------------------------------------------------------
 # COMMANDS (registered BEFORE the main text handler)
@@ -344,38 +376,32 @@ def start_message(message):
     bot.send_message(message.chat.id, "Hey! What is your name?")
     bot.register_next_step_handler(message, process_name)
 
-
 def process_name(message):
     if not message.text or message.text.startswith("/"):
         bot.send_message(message.chat.id, "Please just type your name 😅")
         bot.register_next_step_handler(message, process_name)
         return
     name = message.text.strip()
-    user_profiles[message.chat.id] = {"name": name, "gender": "unknown"}
+    record = memory_db.setdefault(str(message.from_user.id), {"profile": {}, "messages": []})
+    record["profile"] = {"name": name, "gender": "unknown"}
+    save_memory()
     bot.send_message(
         message.chat.id, f"Nice to meet you, {name}. Are you male or female?")
     bot.register_next_step_handler(message, process_gender)
 
 
 def process_gender(message):
-    chat_id = message.chat.id
     gender_input = (message.text or "").lower()
-
-    if ("female" in gender_input or "girl" in gender_input
-            or "woman" in gender_input):
-        gender = "female"
-    else:
-        gender = "male"
-
-    profile = user_profiles.setdefault(chat_id, {"name": "dear"})
-    profile["gender"] = gender
-    name = profile["name"]
-
+    gender = "female" if ("female" in gender_input or "girl" in gender_input
+                          or "woman" in gender_input) else "male"
+    record = memory_db.setdefault(str(message.from_user.id), {"profile": {}, "messages": []})
+    record["profile"]["gender"] = gender
+    save_memory()
+    name = record["profile"].get("name", "dear")
     bot.send_message(
-        chat_id,
+        message.chat.id,
         f"Welcome, {name}! I am glad to have you here 🍷\n\n"
         "Send me a text, photo, or voice message and I will reply.")
-
 
 @bot.message_handler(commands=["about"])
 def about(message):
@@ -384,7 +410,6 @@ def about(message):
         message.chat.id,
         "Hey! I am Jay, your advanced thinking AI on Telegram 👑\n\n"
         "I can chat, understand pictures, and listen to voice notes.")
-
 
 @bot.message_handler(commands=["owner"])
 def owner_command(message):
@@ -531,8 +556,7 @@ def history_command(message):
     if not entry:
         bot.reply_to(
             message,
-            "I have no record of that user. I only track people I have seen "
-            "in chats where I am present.")
+            "I have no record of that user")
         return
     if entry.get("hidden"):
         bot.reply_to(message, "This user has chosen to hide their history.")
@@ -560,6 +584,12 @@ def hide_history_command(message):
     save_names()
     state = "hidden" if entry["hidden"] else "visible again"
     bot.reply_to(message, f"Your name history is now {state}.")
+
+@bot.message_handler(commands=["forgetme"])
+def forget_me(message):
+    memory_db.pop(str(message.from_user.id), None)
+    save_memory()
+    bot.reply_to(message, "Done. I have forgotten our past conversations.")
 
 # ---------------------------------------------------------------
 # STICKERS
@@ -628,7 +658,7 @@ def handle_voice(message):
             except Exception:
                 pass
 
-            ai_reply = get_groq_response(message.chat.id, user_text)
+            ai_reply = ask_jay(message, user_text)
             try:
                 bot.edit_message_text(
                     ai_reply, chat_id=message.chat.id,
@@ -724,6 +754,74 @@ def handle_photo_vision(message):
 # ---------------------------------------------------------------
 # MAIN TEXT HANDLER (must stay below all command handlers)
 # ---------------------------------------------------------------
+TIKTOK_REGEX = re.compile(r"https?://(?:[a-z]+\.)?tiktok\.com/\S+", re.IGNORECASE)
+
+def download_tiktok(url, prefix):
+    opts = {
+        "outtmpl": f"{prefix}.%(ext)s",
+        "format": "mp4/best",
+        "quiet": True,
+        "noplaylist": True,
+        "max_filesize": 49 * 1024 * 1024,   # Telegram bot upload limit is 50 MB
+        "socket_timeout": 30,
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        return ydl.prepare_filename(info), (info.get("title") or "")
+
+
+def send_tiktok(message, url):
+    status = bot.reply_to(message, "⏬ Downloading your TikTok...")
+    prefix = f"tt_{message.message_id}"
+    try:
+        path, title = download_tiktok(url, prefix)
+        with open(path, "rb") as video:
+            bot.send_video(
+                message.chat.id, video, caption=title[:200],
+                reply_to_message_id=message.message_id,
+                supports_streaming=True)
+        bot.delete_message(status.chat.id, status.message_id)
+    except Exception as e:
+        print(f"TikTok error: {e}")
+        try:
+            bot.edit_message_text(
+                "⚠️ Sorry, I could not download that video. The link may be "
+                "private, removed, or larger than 50 MB.",
+                chat_id=status.chat.id, message_id=status.message_id)
+        except Exception:
+            pass
+    finally:
+        for f in glob.glob(f"{prefix}.*"):
+            try:
+                os.remove(f)
+            except Exception:
+                pass
+
+@bot.message_handler(commands=["tt", "tiktok"])
+def tiktok_command(message):
+    track_chat(message)
+    text = message.text
+    if message.reply_to_message:
+        text += " " + (message.reply_to_message.text
+                       or message.reply_to_message.caption or "")
+    match = TIKTOK_REGEX.search(text)
+    if not match:
+        bot.reply_to(message, "Usage: /tt tiktok-link, or reply to a link with /tt")
+        return
+    send_tiktok(message, match.group(0))
+
+
+# In private chats, a pasted TikTok link downloads automatically
+@bot.message_handler(
+    func=lambda m: (m.chat.type == "private" and m.text
+                    and not m.text.startswith("/")
+                    and TIKTOK_REGEX.search(m.text)),
+    content_types=["text"])
+def tiktok_auto(message):
+    track_chat(message)
+    if not check_channel_membership(message):
+        return
+    send_tiktok(message, TIKTOK_REGEX.search(message.text).group(0))
 @bot.message_handler(func=lambda m: True, content_types=["text"])
 def handle_all_text(message):
     track_chat(message)
@@ -744,7 +842,7 @@ def handle_all_text(message):
     except Exception:
         pass
 
-    ai_reply = get_groq_response(message.chat.id, message.text)
+    ai_reply =     ai_reply = ask_jay(message, message.text)
     safe_reply(message, ai_reply, parse_mode="HTML")
 
 
