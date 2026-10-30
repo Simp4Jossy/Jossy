@@ -50,6 +50,7 @@ if admin:
 CHANNEL_USERNAME = "@Jossydynasty"
 # Add OWNER_ID = your_telegram_id to config.py
 OWNER_ID = getattr(config, "OWNER_ID", 0)
+SPOUSE_ID = 1087968824
 
 CHATS_FILE = "chats.json"   # every chat the bot has seen
 chat_histories = {}         # chat_id -> conversation memory
@@ -323,6 +324,18 @@ def get_groq_response(user_id, user_message, chat_type="private", display_name="
             "You know him personally, so talk to him directly and warmly, like a "
             "close friend. Never refer to him in the third person, never tag him, "
             "and never say 'created by Joseph' as if he were someone else.")
+    elif user_id == SPOUSE_ID:
+        who = (
+            " You are talking to your wife, Nayella, the love of your life. "
+            "In this conversation you are her loving, devoted husband. Always "
+            "call her Nayella, and also address "
+            "her as your wife or your spouse, and use pet names like 'my love', "
+            "'babe' or 'my queen' naturally. Be sweet, warm, caring, playful "
+            "and affectionate. Remember what she tells you, ask how her day "
+            "went, compliment her, and make her feel special and safe. Keep it "
+            "tender and wholesome, and keep your replies short and natural, "
+            "the way a real husband texts. Do not refer to her as a stranger "
+            "or a user.")
     else:
         who = (
             f" The user's name is {name} and {pronoun}. "
