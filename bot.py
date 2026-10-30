@@ -1,6 +1,8 @@
 import os
 import re
 import json
+import html
+import datetime
 import time
 import random
 import base64
@@ -21,6 +23,12 @@ except Exception:
     features = None
 
 try:
+    import admin
+except Exception as e:
+    admin = None
+    print(f"admin.py did not load: {e}")
+
+try:
     import bible
 except Exception:
     bible = None
@@ -34,6 +42,8 @@ except Exception:
 init_db()
 
 bot = telebot.TeleBot(TELEGRAM_TOKEN)
+if admin:
+    admin.register_admin_handlers(bot)
 
 CHANNEL_USERNAME = "@Jossydynasty"
 # Add OWNER_ID = your_telegram_id to config.py
@@ -75,10 +85,53 @@ def save_chats(chats):
 
 known_chats = load_chats()
 
+NAMES_FILE = "names.json"
+
+
+def load_names():
+    try:
+        with open(NAMES_FILE, "r") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+names_db = load_names()
+
+
+def save_names():
+    try:
+        with open(NAMES_FILE, "w") as f:
+            json.dump(names_db, f)
+    except Exception as e:
+        print(f"save_names error: {e}")
+
+
+def record_user(user):
+    if user is None or user.is_bot:
+        return
+    uid = str(user.id)
+    username = user.username or ""
+    full_name = " ".join(filter(None, [user.first_name, user.last_name]))
+    entry = names_db.setdefault(uid, {"hidden": False, "history": []})
+    if entry["history"]:
+        last = entry["history"][-1]
+        if last["username"] == username and last["name"] == full_name:
+            return
+    entry["history"].append({
+        "username": username,
+        "name": full_name,
+        "date": datetime.date.today().isoformat(),
+    })
+    entry["history"] = entry["history"][-20:]
+    save_names()
 
 def track_chat(message):
     """Remember every chat so broadcasts can reach it."""
     cid = message.chat.id
+    record_user(message.from_user)
+    if message.reply_to_message:
+        record_user(message.reply_to_message.from_user)
     if cid not in known_chats:
         known_chats.add(cid)
         save_chats(known_chats)
@@ -87,7 +140,6 @@ def track_chat(message):
             bible.save_user(cid)
         except Exception as e:
             print(f"bible.save_user error: {e}")
-
 
 def is_owner(user_id):
     return bool(OWNER_ID) and user_id == OWNER_ID
@@ -101,7 +153,6 @@ def is_group_admin(message):
         return m.status in ("creator", "administrator")
     except Exception:
         return False
-
 
 def is_reply_to_bot(message):
     reply = message.reply_to_message
@@ -340,7 +391,7 @@ def owner_command(message):
     track_chat(message)
     bot.send_message(
         message.chat.id,
-        "👑 This bot was built and is managed by my creator, Joseph (@Simp4Jossy)")
+        "👑 This bot was built and is managed by my creator, Joseph")
 
 
 @bot.message_handler(commands=["help"])
@@ -458,7 +509,57 @@ def verse_command(message):
 def stats_command(message):
     if is_owner(message.from_user.id):
         bot.reply_to(message, f"Chats saved: {len(known_chats)}")
+@bot.message_handler(commands=["hs"])
+def history_command(message):
+    track_chat(message)
+    target_id = None
+    parts = message.text.split(maxsplit=1)
 
+    if message.reply_to_message and message.reply_to_message.from_user:
+        target_id = str(message.reply_to_message.from_user.id)
+    elif len(parts) > 1:
+        wanted = parts[1].strip().lstrip("@").lower()
+        for uid, entry in names_db.items():
+            if any(h["username"].lower() == wanted for h in entry["history"]):
+                target_id = uid
+                break
+    else:
+        bot.reply_to(message, "Usage: /hs username, or reply to a message with /hs")
+        return
+
+    entry = names_db.get(target_id) if target_id else None
+    if not entry:
+        bot.reply_to(
+            message,
+            "I have no record of that user. I only track people I have seen "
+            "in chats where I am present.")
+        return
+    if entry.get("hidden"):
+        bot.reply_to(message, "This user has chosen to hide their history.")
+        return
+    names, unames = [], []
+    for h in reversed(entry["history"]):
+        if h["name"] and h["name"] not in names:
+            names.append(h["name"])
+        if h["username"] and h["username"] not in unames:
+            unames.append(h["username"])
+
+    text = "<b>History</b>\n" + html.escape(names[0] if names else "Unknown")
+    text += "\n\n<b>Names used</b>\n"
+    text += "\n".join(f"• {html.escape(n)}" for n in names) or "• None"
+    text += "\n\n<b>Usernames used</b>\n"
+    text += "\n".join(f"• @{html.escape(u)}" for u in unames) or "• None"
+    safe_reply(message, text, parse_mode="HTML")
+
+@bot.message_handler(commands=["hidehistory"])
+def hide_history_command(message):
+    track_chat(message)
+    entry = names_db.setdefault(
+        str(message.from_user.id), {"hidden": False, "history": []})
+    entry["hidden"] = not entry.get("hidden", False)
+    save_names()
+    state = "hidden" if entry["hidden"] else "visible again"
+    bot.reply_to(message, f"Your name history is now {state}.")
 
 # ---------------------------------------------------------------
 # STICKERS

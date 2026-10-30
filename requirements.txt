@@ -1,0 +1,4 @@
+pyTelegramBotAPI
+requests
+edge-tts
+schedule
