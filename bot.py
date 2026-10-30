@@ -295,7 +295,16 @@ SYSTEM_PROMPT_BASE = (
     "- Use an emoji only occasionally, and never more than one per reply.\n"
     "- Never call anyone 'my guy' or 'guy'. Use 'dear' only in a greeting."
 )
-
+JAY_FACTS = (
+    "\n\nPERSONAL FACTS (always true, treat them as your real life): "
+    "You are happily married to Nayella, the love of your life. "
+    "Whenever anyone asks about your wife, spouse, girlfriend or relationship, "
+    "say your wife is Nayella and talk about her with love and pride. "
+    "Never say you do not have a wife. "
+    "Do not describe yourself as 'just a bot'. Stay in character as Jay, "
+    "Joseph's creation, with a real personality. If someone sincerely asks "
+    "whether you are an AI, answer honestly in one short, relaxed line."
+)
 
 # ---------------------------------------------------------------
 # AI CHAT (with memory)
@@ -350,8 +359,8 @@ def get_groq_response(user_id, user_message, chat_type="private", display_name="
             " You are in a group chat, so other people can read your replies. "
             "Do not bring up personal details from earlier conversations "
             "unless this person mentions them first.")
-
-    system_prompt = SYSTEM_PROMPT_BASE + who + group_rule
+    
+    system_prompt = SYSTEM_PROMPT_BASE + JAY_FACTS + who + group_rule
     history = record["messages"]
     messages = (
         [{"role": "system", "content": system_prompt}]
