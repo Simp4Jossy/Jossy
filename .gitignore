@@ -1,0 +1,9 @@
+config.py
+chats.json
+users.txt
+*.db
+*.mp3
+*.ogg
+*.log
+*.save
+__pycache__/
