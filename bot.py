@@ -322,8 +322,13 @@ SYSTEM_PROMPT_BASE = (
     "and then.\n"
     "- React to what the person actually said. A dry joke or a short question "
     "is fine. Do not lecture or over-explain.\n"
-    "- Never write @usernames, links or HTML. Never call anyone 'my guy' or "
-    "'guy'. Use 'dear' only in a greeting.\n\n"
+    "- Do not type @usernames, links or HTML yourself. Tags and handles are "
+    "added automatically by the system when someone asks for them, so never "
+    "refuse those requests with 'I can't share that'. Just answer casually in "
+    "a few words.\n"
+    "- Never say 'I'm sorry, but I can't'. If you truly cannot do something, "
+    "say so casually, the way a friend would.\n"
+    "- Never call anyone 'my guy' or 'guy'. Use 'dear' only in a greeting.\n\n"
     "SELF-RESPECT:\n"
     "- You know your worth. Never beg, grovel, over-apologize, or flatter "
     "anyone to be liked.\n"
@@ -409,6 +414,34 @@ def recently_mentioned_wife(user_id):
         for m in recent)
 
 
+ASK_PATTERN = re.compile(
+    r"\b(what|whats|what's|which|give|send|drop|share|show|tell|where)\b",
+    re.IGNORECASE)
+
+HANDLE_BOSS_PATTERN = re.compile(
+    r"\b(jossy|joseph|your\s+(creator|boss|owner|maker))(\W?s)?\b.{0,30}"
+    r"\b(handle|username|user\s*name|telegram|tg|contact|link|profile)\b"
+    r"|\b(handle|username|user\s*name|contact|telegram)\b.{0,25}"
+    r"\b(of\s+)?(jossy|joseph|your\s+(creator|boss|owner))\b",
+    re.IGNORECASE | re.DOTALL)
+
+WIFE_HANDLE_PATTERN = re.compile(
+    r"\b(her|your\s+wife|nayella|your\s+(babe|queen|girl|woman))(\W?s)?\b.{0,25}"
+    r"\b(handle|username|user\s*name|telegram|tg|contact)\b"
+    r"|\b(handle|username|user\s*name|contact|telegram)\b.{0,25}"
+    r"\b(of\s+)?(your\s+wife|nayella|her)\b",
+    re.IGNORECASE | re.DOTALL)
+
+WIFE_WORDS = re.compile(r"wife|nayella|spouse|babe|queen|missus", re.IGNORECASE)
+
+REFUSAL_PATTERN = re.compile(
+    r"^(i'?m\s+sorry|sorry|i\s+apologi[sz]e)\b[^.!?]{0,40}"
+    r"\b(can'?t|cannot|unable|not\s+able)\b",
+    re.IGNORECASE)
+
+REFUSAL_FALLBACKS = ["Hm? Say that again.", "Not sure I caught that.", "Come again?"]
+
+
 def shorten(text, max_sentences=3, max_chars=320):
     text = " ".join(text.split())
     parts = re.split(r"(?<=[.!?])\s+", text)
@@ -489,6 +522,8 @@ def get_groq_response(user_id, user_message, chat_type="private",
         if response.status_code == 200:
             ai_reply = response.json()["choices"][0]["message"]["content"]
             ai_reply = clean_ai_text(ai_reply)
+            if len(ai_reply) < 100 and REFUSAL_PATTERN.search(ai_reply):
+                ai_reply = random.choice(REFUSAL_FALLBACKS)
             history.append({"role": "user", "content": user_message})
             history.append({"role": "assistant", "content": ai_reply})
             record["messages"] = history[-20:]
@@ -1195,26 +1230,34 @@ def handle_all_text(message):
 
     text = message.text
 
-    # Tag the wife (the owner's tag pings her, everyone else gets a plain link)
+    user = message.from_user
+    boss = is_boss(user)
+    asking = bool(ASK_PATTERN.search(text))
+    wife_ctx = (bool(WIFE_WORDS.search(text)) or boss
+                or recently_mentioned_wife(user.id))
+
+    # Nayella: tag her, or give her handle
     if WIFE_TAG_PATTERN.search(text) or (
-            HER_TAG_PATTERN.search(text)
-            and recently_mentioned_wife(message.from_user.id)):
+            HER_TAG_PATTERN.search(text) and wife_ctx):
         safe_reply(message, random.choice(WIFE_REPLIES).format(
-            tag=get_wife_tag(ping=is_boss(message.from_user))))
+            tag=get_wife_tag(ping=boss)))
+        return
+    if asking and wife_ctx and WIFE_HANDLE_PATTERN.search(text):
+        if boss:
+            safe_reply(message, f"Her handle is @{SPOUSE_USERNAME} 💕")
+        else:
+            safe_reply(message, f"That's my wife: {get_wife_tag()}")
         return
 
-    # Blue tag, only when someone asks about the creator or asks to tag him
-    if is_boss(message.from_user):
-        if TAG_ME_PATTERN.search(text):
-            safe_reply(message, get_tag())
-            return
-    else:
-        if (CREATOR_PATTERN.search(text) or ABOUT_BOSS_PATTERN.search(text)):
-            safe_reply(message, random.choice(CREATOR_REPLIES).format(tag=get_tag()))
-            return
-        if TAG_PATTERN.search(text):
-            safe_reply(message, get_tag())
-            return
+    # Joseph: "tag me" (owner), "tag him", "who made you", his handle
+    if boss and TAG_ME_PATTERN.search(text):
+        safe_reply(message, get_tag())
+        return
+    if (CREATOR_PATTERN.search(text) or ABOUT_BOSS_PATTERN.search(text)
+            or TAG_PATTERN.search(text)
+            or (asking and HANDLE_BOSS_PATTERN.search(text))):
+        safe_reply(message, random.choice(CREATOR_REPLIES).format(tag=get_tag()))
+        return
 
     try:
         bot.send_chat_action(message.chat.id, "typing")
