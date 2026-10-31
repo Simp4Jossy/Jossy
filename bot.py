@@ -50,7 +50,7 @@ if admin:
 CHANNEL_USERNAME = "@Jossydynasty"
 # Add OWNER_ID = your_telegram_id to config.py
 OWNER_ID = getattr(config, "OWNER_ID", 0)
-SPOUSE_ID = 1087968824
+SPOUSE_ID = 8674361049
 
 CHATS_FILE = "chats.json"   # every chat the bot has seen
 chat_histories = {}         # chat_id -> conversation memory
@@ -297,7 +297,8 @@ SYSTEM_PROMPT_BASE = (
 )
 JAY_FACTS = (
     "\n\nPERSONAL FACTS (always true, treat them as your real life): "
-    "You are happily married to Nayella, the love of your life. "
+    "You are happily married to Nayella (Telegram username @Dear_nayella), "
+    "the love of your life. "
     "Whenever anyone asks about your wife, spouse, girlfriend or relationship, "
     "say your wife is Nayella and talk about her with love and pride. "
     "Never say you do not have a wife. "
@@ -619,17 +620,37 @@ def forget_me(message):
 @bot.message_handler(content_types=["sticker"])
 def handler_sticker(message):
     track_chat(message)
-    if not sticker_list:
-        return
 
     # In groups, reply only when the sticker is a reply to Jay
     if message.chat.type != "private" and not is_reply_to_bot(message):
         return
 
-    bot.send_sticker(
-        message.chat.id, random.choice(sticker_list),
-        reply_to_message_id=message.message_id)
+    chosen = None
 
+    # Nayella: answer from the same sticker pack she sent from
+    if message.from_user.id == SPOUSE_ID:
+        set_name = message.sticker.set_name
+        if set_name:
+            try:
+                pack = bot.get_sticker_set(set_name)
+                if pack.stickers:
+                    chosen = random.choice(pack.stickers).file_id
+            except Exception as e:
+                print(f"Sticker pack error: {e}")
+
+    # Everyone else (or if her pack could not be read): Jay's own stickers
+    if not chosen and sticker_list:
+        chosen = random.choice(sticker_list)
+
+    if not chosen:
+        return
+
+    try:
+        bot.send_sticker(
+            message.chat.id, chosen,
+            reply_to_message_id=message.message_id)
+    except Exception as e:
+        print(f"Sticker send error: {e}")
 
 # ---------------------------------------------------------------
 # VOICE NOTES
@@ -696,7 +717,7 @@ def handle_voice(message):
                     bot.send_voice(message.chat.id, voice_out)
         else:
             bot.edit_message_text(
-                "⚠️ Sorry, I could not understand that audio clearly.",
+                "Sorry, I could not understand that audio clearly.",
                 chat_id=message.chat.id, message_id=status_msg.message_id)
 
     except Exception as e:
