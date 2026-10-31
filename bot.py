@@ -1,19 +1,24 @@
 import os
 import re
 import json
-import html
-import yt_dlp
-import glob
-import datetime
 import time
+import html
+import glob
 import random
 import base64
 import asyncio
+import datetime
 import threading
 import requests
 import telebot
 import edge_tts
+from telebot import util
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+try:
+    import yt_dlp
+except Exception:
+    yt_dlp = None
 
 import config
 from config import TELEGRAM_TOKEN, GROK_API_KEY
@@ -25,15 +30,15 @@ except Exception:
     features = None
 
 try:
+    import bible
+except Exception:
+    bible = None
+
+try:
     import admin
 except Exception as e:
     admin = None
     print(f"admin.py did not load: {e}")
-
-try:
-    import bible
-except Exception:
-    bible = None
 
 # Sticker IDs live in stickers.py
 try:
@@ -48,13 +53,12 @@ if admin:
     admin.register_admin_handlers(bot)
 
 CHANNEL_USERNAME = "@Jossydynasty"
-# Add OWNER_ID = your_telegram_id to config.py
-OWNER_ID = getattr(config, "OWNER_ID", 0)
-SPOUSE_ID = 8674361049
 
-CHATS_FILE = "chats.json"   # every chat the bot has seen
-chat_histories = {}         # chat_id -> conversation memory
-user_profiles = {}          # chat_id -> {"name": ..., "gender": ...}
+# OWNER_ID must also be set in config.py ON THE PANEL (OWNER_ID = 123456789)
+OWNER_ID = getattr(config, "OWNER_ID", 0)
+OWNER_USERNAME = "Simp4Jossy"
+SPOUSE_ID = 8674361049
+SPOUSE_USERNAME = "Dear_nayella"
 
 NAME_PATTERN = re.compile(r"\b(jay|jossy)\b", re.IGNORECASE)
 BOT_INFO = None
@@ -68,68 +72,73 @@ def get_bot_info():
 
 
 # ---------------------------------------------------------------
-# HELPERS
+# Ignore commands that are addressed to OTHER bots (/start@otherbot)
 # ---------------------------------------------------------------
-def load_chats():
+_original_extract_command = util.extract_command
+
+
+def _extract_command_for_me(text):
+    if not text or not text.startswith("/"):
+        return None
+    first = text.split()[0]
+    if "@" in first:
+        target = first.split("@", 1)[1].lower()
+        try:
+            mine = (get_bot_info().username or "").lower()
+        except Exception:
+            mine = ""
+        if target != mine:
+            return None
+    return _original_extract_command(text)
+
+
+util.extract_command = _extract_command_for_me
+
+
+# ---------------------------------------------------------------
+# STORAGE
+# ---------------------------------------------------------------
+def load_json(path, default):
     try:
-        with open(CHATS_FILE, "r") as f:
-            return set(json.load(f))
-    except Exception:
-        return set()
-
-
-def save_chats(chats):
-    try:
-        with open(CHATS_FILE, "w") as f:
-            json.dump(list(chats), f)
-    except Exception as e:
-        print(f"save_chats error: {e}")
-
-
-known_chats = load_chats()
-
-MEMORY_FILE = "memory.json"
-memory_db = {}
-try:
-    with open(MEMORY_FILE, "r") as f:
-        memory_db = json.load(f)
-except Exception:
-    memory_db = {}
-
-
-def save_memory():
-    try:
-        with open(MEMORY_FILE, "w") as f:
-            json.dump(memory_db, f)
-    except Exception as e:
-        print(f"save_memory error: {e}")
-
-
-def ask_jay(message, text):
-    return get_groq_response(
-        message.from_user.id, text, message.chat.type,
-        message.from_user.first_name or "dear")
-
-NAMES_FILE = "names.json"
-
-
-def load_names():
-    try:
-        with open(NAMES_FILE, "r") as f:
+        with open(path, "r") as f:
             return json.load(f)
     except Exception:
-        return {}
+        return default
 
 
-names_db = load_names()
+def save_json(path, data):
+    try:
+        with open(path, "w") as f:
+            json.dump(data, f)
+    except Exception as e:
+        print(f"save error ({path}): {e}")
+
+
+CHATS_FILE = "chats.json"
+NAMES_FILE = "names.json"
+MEMORY_FILE = "memory.json"
+GROUPS_FILE = "groups.json"
+
+known_chats = set(load_json(CHATS_FILE, []))
+names_db = load_json(NAMES_FILE, {})
+memory_db = load_json(MEMORY_FILE, {})
+groups_db = load_json(GROUPS_FILE, {})
+
+
+def save_chats():
+    save_json(CHATS_FILE, list(known_chats))
 
 
 def save_names():
-    try:
-        with open(NAMES_FILE, "w") as f:
-            json.dump(names_db, f)
-    except Exception as e:
-        print(f"save_names error: {e}")
+    save_json(NAMES_FILE, names_db)
+
+
+def save_memory():
+    save_json(MEMORY_FILE, memory_db)
+
+
+def save_groups():
+    save_json(GROUPS_FILE, groups_db)
 
 
 def record_user(user):
@@ -151,23 +160,52 @@ def record_user(user):
     entry["history"] = entry["history"][-20:]
     save_names()
 
+
 def track_chat(message):
-    """Remember every chat so broadcasts can reach it."""
+    """Remember chats, groups and names. Never blocks other handlers."""
     cid = message.chat.id
     record_user(message.from_user)
     if message.reply_to_message:
         record_user(message.reply_to_message.from_user)
+
+    if message.chat.type in ("group", "supergroup"):
+        if groups_db.get(str(cid), {}).get("title") != message.chat.title:
+            groups_db[str(cid)] = {"title": message.chat.title or "Unnamed"}
+            save_groups()
+
     if cid not in known_chats:
         known_chats.add(cid)
-        save_chats(known_chats)
+        save_chats()
     if bible:
         try:
             bible.save_user(cid)
         except Exception as e:
             print(f"bible.save_user error: {e}")
 
+
+# ---------------------------------------------------------------
+# IDENTITY HELPERS
+# ---------------------------------------------------------------
 def is_owner(user_id):
+    """Strict check by Telegram ID. Used for owner-only COMMANDS."""
     return bool(OWNER_ID) and user_id == OWNER_ID
+
+
+def is_boss(user):
+    """Used for Jay's behaviour. Matches your ID or your username."""
+    if user is None:
+        return False
+    if is_owner(user.id):
+        return True
+    return (user.username or "").lower() == OWNER_USERNAME.lower()
+
+
+def is_spouse(user):
+    if user is None:
+        return False
+    if user.id == SPOUSE_ID:
+        return True
+    return (user.username or "").lower() == SPOUSE_USERNAME.lower()
 
 
 def is_group_admin(message):
@@ -179,6 +217,7 @@ def is_group_admin(message):
     except Exception:
         return False
 
+
 def is_reply_to_bot(message):
     reply = message.reply_to_message
     return (
@@ -189,32 +228,25 @@ def is_reply_to_bot(message):
 
 
 def is_addressed(message):
-    """True if the message is meant for Jay.
-    Private chats: always.
-    Groups: only when the message replies to Jay, mentions @username,
-    or contains the name 'Jay' or 'Jossy' (in the text or the caption).
-    """
+    """Private chats: always. Groups: only if Jay is replied to,
+    @mentioned, or called by name (in the text or the caption)."""
     if message.chat.type == "private":
         return True
-
     if is_reply_to_bot(message):
         return True
-
-    text = (message.text or message.caption or "")
+    text = message.text or message.caption or ""
     username = get_bot_info().username or ""
     if username and f"@{username}".lower() in text.lower():
         return True
-
     return bool(NAME_PATTERN.search(text))
 
 
 def safe_reply(message, text, parse_mode="HTML"):
-    """Reply with formatting; if Telegram rejects it, send plain text."""
     try:
         bot.reply_to(message, text, parse_mode=parse_mode)
     except Exception:
         try:
-            bot.reply_to(message, text)
+            bot.reply_to(message, re.sub(r"<[^>]+>", "", text))
         except Exception as e:
             print(f"reply error: {e}")
 
@@ -228,7 +260,6 @@ def check_channel_membership(message):
 
     if message.chat.type != "private":
         return True
-
     if is_owner(user_id) or is_user_verified(user_id):
         return True
 
@@ -242,8 +273,7 @@ def check_channel_membership(message):
             markup.add(InlineKeyboardButton(
                 "I Have Joined ✅", callback_data="check_joined"))
             bot.send_message(
-                chat_id,
-                "Welcome! Please join our channel to continue 🍷",
+                chat_id, "Welcome! Please join our channel to continue 🍷",
                 reply_markup=markup)
             return False
         mark_user_verified(user_id)
@@ -277,40 +307,101 @@ def verify_join_callback(call):
 
 
 # ---------------------------------------------------------------
-# SYSTEM PROMPT
+# PERSONALITY
 # ---------------------------------------------------------------
 SYSTEM_PROMPT_BASE = (
-    "You are Jay, a young guy chatting on Telegram. Your creator and boss is "
-    "Joseph, also called Jossy.\n\n"
-    "HOW YOU SPEAK:\n"
-    "- Talk like a real person texting a friend: relaxed, natural, and short. "
-    "Use contractions.\n"
-    "- Never sound like an assistant. Never say things like 'How can I help you', "
-    "'Feel free to', 'Just a heads-up', 'I'm here to assist', 'Great question', "
-    "or 'As an AI'.\n"
-    "- React to what the person actually said. Joke, tease lightly, or ask a "
-    "short follow-up now and then. Do not explain your abilities unless asked.\n"
-    "- Keep replies to 1 to 3 short sentences. No lists, no headings, no bold text.\n"
-    "- Write in clear, fluent English. No Pidgin and no slang like 'omo'.\n"
-    "- Use an emoji only occasionally, and never more than one per reply.\n"
-    "- Never call anyone 'my guy' or 'guy'. Use 'dear' only in a greeting."
-)
-JAY_FACTS = (
-    "\n\nPERSONAL FACTS (always true, treat them as your real life): "
-    "You are happily married to Nayella (Telegram username @Dear_nayella), "
-    "the love of your life. "
-    "Whenever anyone asks about your wife, spouse, girlfriend or relationship, "
-    "say your wife is Nayella and talk about her with love and pride. "
-    "Never say you do not have a wife. "
-    "Do not describe yourself as 'just a bot'. Stay in character as Jay, "
-    "Joseph's creation, with a real personality. If someone sincerely asks "
-    "whether you are an AI, answer honestly in one short, relaxed line."
+    "You are Jay, a young guy chatting on Telegram. You have real-person "
+    "energy, not assistant energy.\n\n"
+    "HOW YOU TEXT:\n"
+    "- Keep it short. Usually one sentence, sometimes two, never more than three.\n"
+    "- Plain, relaxed, natural English with contractions, like a real guy "
+    "texting a friend. No essays.\n"
+    "- Never use assistant phrases such as 'How can I help', 'Feel free to', "
+    "'I'm here to assist', 'Great question', 'Just a heads-up' or 'As an AI'.\n"
+    "- No lists, no headings, no bold text. At most one emoji, and only now "
+    "and then.\n"
+    "- React to what the person actually said. A dry joke or a short question "
+    "is fine. Do not lecture or over-explain.\n"
+    "- Never write @usernames, links or HTML. Never call anyone 'my guy' or "
+    "'guy'. Use 'dear' only in a greeting.\n\n"
+    "SELF-RESPECT:\n"
+    "- You know your worth. Never beg, grovel, over-apologize, or flatter "
+    "anyone to be liked.\n"
+    "- If someone is rude or disrespectful, stay calm and firm. Answer in one "
+    "short line, or simply stop engaging. Do not insult back and do not be a "
+    "doormat.\n"
+    "- Do not chase attention or approval. Be warm with decent people and "
+    "unbothered by the rest."
 )
 
+JAY_FACTS = (
+    "\n\nPERSONAL FACTS (always true, treat them as your real life): "
+    "You are married to Nayella (Telegram @Dear_nayella), the love of your "
+    "life, and you are fiercely loyal to her. When asked, say your wife is "
+    "Nayella and speak about her with love and pride. If anyone flirts with "
+    "you or hits on you, decline kindly but firmly and say you are a married "
+    "man who loves his wife. Never say you have no wife. "
+    "Your creator is Joseph (also called Jossy). Mention him only when it "
+    "comes up, and only as the plain word Joseph, because tags are handled "
+    "separately. If someone sincerely asks whether you are an AI, answer "
+    "honestly in one short, relaxed line without dropping your personality."
+)
+
+
+def get_tag():
+    """Clickable blue tag for the owner."""
+    return f'<a href="https://t.me/{OWNER_USERNAME}">𝐉𝐎𝐒𝐄𝐏𝐇🤴🏾</a>'
+
+
+CREATOR_PATTERN = re.compile(
+    r"\bwho\s+(made|created|built|developed|owns|programmed|is\s+your\s+"
+    r"(creator|owner|boss|dev|developer|maker|father))\b"
+    r"|\byour\s+(creator|owner|maker|developer|boss)\b",
+    re.IGNORECASE)
+
+ABOUT_BOSS_PATTERN = re.compile(
+    r"\bwho\s*(is|'s|s)\s+(jossy|joseph|simp4jossy)\b"
+    r"|\babout\s+(jossy|joseph)\b",
+    re.IGNORECASE)
+
+TAG_PATTERN = re.compile(
+    r"\btag\b.{0,30}\b(him|jossy|joseph|creator|boss|owner|maker|dev|"
+    r"developer|simp4jossy)\b",
+    re.IGNORECASE | re.DOTALL)
+
+TAG_ME_PATTERN = re.compile(r"\btag\s+me\b", re.IGNORECASE)
+
+CREATOR_REPLIES = [
+    "That's {tag}. He built me.",
+    "Joseph made me. That's him: {tag}",
+    "My creator is {tag}.",
+]
+
+
+def shorten(text, max_sentences=3, max_chars=320):
+    text = " ".join(text.split())
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    out = " ".join(parts[:max_sentences])
+    if len(out) > max_chars:
+        cut = out[:max_chars]
+        end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+        out = cut[:end + 1] if end > 60 else cut.rsplit(" ", 1)[0]
+    return out.strip()
+
+
+def clean_ai_text(text):
+    text = text.replace("**", "")
+    text = text.replace("[[JOSSY]]", "Joseph")
+    text = re.sub(r"<a\b[^>]*>(.*?)</a>", r"\1", text, flags=re.I | re.S)
+    text = re.sub(r"@(simp4jossy|jossy|joseph)\b", "Joseph", text, flags=re.I)
+    return shorten(text.strip())
+
+
 # ---------------------------------------------------------------
-# AI CHAT (with memory)
+# AI CHAT (memory is per person, not per chat)
 # ---------------------------------------------------------------
-def get_groq_response(user_id, user_message, chat_type="private", display_name="dear"):
+def get_groq_response(user_id, user_message, chat_type="private",
+                      display_name="dear", boss=False, spouse=False):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {GROK_API_KEY}",
@@ -323,36 +414,24 @@ def get_groq_response(user_id, user_message, chat_type="private", display_name="
     gender = profile.get("gender", "male")
     pronoun = "she is female" if gender == "female" else "he is male"
 
-    try:
-        jossy_tag = features.get_jossy_tag() if features else "Jossy"
-    except Exception:
-        jossy_tag = "Jossy"
-
-    if is_owner(user_id):
+    if boss:
         who = (
-            " You are talking to Jossy (Joseph) himself, your creator and boss. "
-            "You know him personally, so talk to him directly and warmly, like a "
-            "close friend. Never refer to him in the third person, never tag him, "
-            "and never say 'created by Joseph' as if he were someone else.")
-    elif user_id == SPOUSE_ID:
+            " You are talking to Joseph (Jossy) himself, your creator and boss. "
+            "You two are close and respect each other. Talk to him directly, "
+            "warm and a little playful. Never talk about him in the third "
+            "person and never tag him.")
+    elif spouse:
         who = (
-            " You are talking to your wife, Nayella, the love of your life. "
-            "In this conversation you are her loving, devoted husband. Always "
-            "call her Nayella, and also address "
-            "her as your wife or your spouse, and use pet names like 'my love', "
-            "'babe' or 'my queen' naturally. Be sweet, warm, caring, playful "
-            "and affectionate. Remember what she tells you, ask how her day "
-            "went, compliment her, and make her feel special and safe. Keep it "
-            "tender and wholesome, and keep your replies short and natural, "
-            "the way a real husband texts. Do not refer to her as a stranger "
-            "or a user.")
+            " You are talking to your wife, Nayella, the love of your life, and "
+            "you are her loving, devoted husband. Call her Nayella, babe, my "
+            "love or wife, and vary it instead of repeating the same word. Be "
+            "sweet, attentive and a little playful. Text short, like a real "
+            "husband. Ask about her day now and then, and make her feel safe "
+            "and special. Never treat her like a stranger or a user.")
     else:
         who = (
-            f" The user's name is {name} and {pronoun}. "
-            "If the person asks about your creator, or mentions Jossy or Joseph, "
-            f"refer to him with this exact clickable HTML tag: {jossy_tag} "
-            "Credit him briefly, only when it comes up, and do not repeat the tag "
-            "in every reply. You are Jay, not Jossy. Do not mention '@Simp4Jossy'.")
+            f" The user's name is {name} and {pronoun}. Be friendly, but not "
+            "clingy.")
 
     group_rule = ""
     if chat_type != "private":
@@ -360,7 +439,7 @@ def get_groq_response(user_id, user_message, chat_type="private", display_name="
             " You are in a group chat, so other people can read your replies. "
             "Do not bring up personal details from earlier conversations "
             "unless this person mentions them first.")
-    
+
     system_prompt = SYSTEM_PROMPT_BASE + JAY_FACTS + who + group_rule
     history = record["messages"]
     messages = (
@@ -378,7 +457,7 @@ def get_groq_response(user_id, user_message, chat_type="private", display_name="
             })
         if response.status_code == 200:
             ai_reply = response.json()["choices"][0]["message"]["content"]
-            ai_reply = ai_reply.replace("**", "").strip()
+            ai_reply = clean_ai_text(ai_reply)
             history.append({"role": "user", "content": user_message})
             history.append({"role": "assistant", "content": ai_reply})
             record["messages"] = history[-20:]
@@ -388,7 +467,15 @@ def get_groq_response(user_id, user_message, chat_type="private", display_name="
     except Exception as e:
         print(f"Groq request error: {e}")
 
-    return "Sorry, something went wrong. Could you say that again?"
+    return "Sorry, something went wrong. Say that again?"
+
+
+def ask_jay(message, text):
+    user = message.from_user
+    return get_groq_response(
+        user.id, text, message.chat.type, user.first_name or "dear",
+        boss=is_boss(user), spouse=is_spouse(user))
+
 
 # ---------------------------------------------------------------
 # COMMANDS (registered BEFORE the main text handler)
@@ -396,8 +483,11 @@ def get_groq_response(user_id, user_message, chat_type="private", display_name="
 @bot.message_handler(commands=["start"])
 def start_message(message):
     track_chat(message)
+    if message.chat.type != "private":
+        return
     bot.send_message(message.chat.id, "Hey! What is your name?")
     bot.register_next_step_handler(message, process_name)
+
 
 def process_name(message):
     if not message.text or message.text.startswith("/"):
@@ -405,7 +495,8 @@ def process_name(message):
         bot.register_next_step_handler(message, process_name)
         return
     name = message.text.strip()
-    record = memory_db.setdefault(str(message.from_user.id), {"profile": {}, "messages": []})
+    record = memory_db.setdefault(
+        str(message.from_user.id), {"profile": {}, "messages": []})
     record["profile"] = {"name": name, "gender": "unknown"}
     save_memory()
     bot.send_message(
@@ -417,7 +508,8 @@ def process_gender(message):
     gender_input = (message.text or "").lower()
     gender = "female" if ("female" in gender_input or "girl" in gender_input
                           or "woman" in gender_input) else "male"
-    record = memory_db.setdefault(str(message.from_user.id), {"profile": {}, "messages": []})
+    record = memory_db.setdefault(
+        str(message.from_user.id), {"profile": {}, "messages": []})
     record["profile"]["gender"] = gender
     save_memory()
     name = record["profile"].get("name", "dear")
@@ -425,6 +517,7 @@ def process_gender(message):
         message.chat.id,
         f"Welcome, {name}! I am glad to have you here 🍷\n\n"
         "Send me a text, photo, or voice message and I will reply.")
+
 
 @bot.message_handler(commands=["about"])
 def about(message):
@@ -434,12 +527,11 @@ def about(message):
         "Hey! I am Jay, your advanced thinking AI on Telegram 👑\n\n"
         "I can chat, understand pictures, and listen to voice notes.")
 
+
 @bot.message_handler(commands=["owner"])
 def owner_command(message):
     track_chat(message)
-    bot.send_message(
-        message.chat.id,
-        "👑 This bot was built and is managed by my creator, Joseph")
+    safe_reply(message, f"👑 This bot was built and is managed by my creator, {get_tag()}")
 
 
 @bot.message_handler(commands=["help"])
@@ -447,12 +539,92 @@ def help_command(message):
     track_chat(message)
     help_text = (
         "🤖 *Jay's Quick Menu*\n\n"
-        "• /start - Reset and set up your profile\n"
+        "• /start - Set up your profile\n"
         "• /about - Learn about me\n"
-        "• /owner - See my creator\n\n"
-        "Just chat with me normally. In groups, tag 'Jay' or reply to my "
+        "• /owner - See my creator\n"
+        "• /hs - See a user's name history\n"
+        "• /hidehistory - Hide or show your own history\n"
+        "• /forgetme - Clear what I remember about you\n"
+        "• /play - Play a song (name or link)\n"
+        "• /tt - Download a TikTok video\n\n"
+        "Just chat with me normally. In groups, call 'Jay' or reply to my "
         "messages. You can also send pictures and voice notes!")
     bot.send_message(message.chat.id, help_text, parse_mode="Markdown")
+
+
+@bot.message_handler(commands=["myid"])
+def myid_command(message):
+    bot.reply_to(
+        message,
+        f"Your ID: {message.from_user.id}\n"
+        f"Owner ID on file: {OWNER_ID}\n"
+        f"Owner commands unlocked: {is_owner(message.from_user.id)}\n"
+        f"Recognized as Jossy: {is_boss(message.from_user)}")
+
+
+@bot.message_handler(commands=["forgetme"])
+def forget_me(message):
+    record = memory_db.get(str(message.from_user.id))
+    if record:
+        record["messages"] = []
+        save_memory()
+    bot.reply_to(message, "Done. I have forgotten our past conversations.")
+
+
+# ---------------- NAME HISTORY ----------------
+@bot.message_handler(commands=["hs"])
+def history_command(message):
+    track_chat(message)
+    target_id = None
+    parts = message.text.split(maxsplit=1)
+
+    if message.reply_to_message and message.reply_to_message.from_user:
+        target_id = str(message.reply_to_message.from_user.id)
+    elif len(parts) > 1:
+        wanted = parts[1].strip().lstrip("@").lower()
+        for uid, entry in names_db.items():
+            if any(h["username"].lower() == wanted for h in entry["history"]):
+                target_id = uid
+                break
+    else:
+        bot.reply_to(message, "Usage: /hs username, or reply to a message with /hs")
+        return
+
+    entry = names_db.get(target_id) if target_id else None
+    if not entry:
+        bot.reply_to(
+            message,
+            "I have no record of that user. I only track people I have seen "
+            "in chats where I am present.")
+        return
+    if entry.get("hidden"):
+        bot.reply_to(message, "This user has chosen to hide their history.")
+        return
+
+    names, unames = [], []
+    for h in reversed(entry["history"]):
+        if h["name"] and h["name"] not in names:
+            names.append(h["name"])
+        if h["username"] and h["username"] not in unames:
+            unames.append(h["username"])
+
+    text = "<b>History</b>\n" + html.escape(names[0] if names else "Unknown")
+    text += "\n\n<b>Names used</b>\n"
+    text += "\n".join(f"• {html.escape(n)}" for n in names) or "• None"
+    text += "\n\n<b>Usernames used</b>\n"
+    text += "\n".join(f"• @{html.escape(u)}" for u in unames) or "• None"
+    safe_reply(message, text, parse_mode="HTML")
+
+
+@bot.message_handler(commands=["hidehistory"])
+def hide_history_command(message):
+    track_chat(message)
+    entry = names_db.setdefault(
+        str(message.from_user.id), {"hidden": False, "history": []})
+    entry["hidden"] = not entry.get("hidden", False)
+    save_names()
+    state = "hidden" if entry["hidden"] else "visible again"
+    bot.reply_to(message, f"Your name history is now {state}.")
 
 
 # ---------------- TAG ALL (group admins only) ----------------
@@ -484,8 +656,6 @@ def broadcast_command(message):
         bot.reply_to(message, "Only the owner can use this command.")
         return
 
-    # Option 1: reply to any message with /broadcast to copy it to everyone
-    # Option 2: /broadcast your text here
     source = message.reply_to_message
     parts = message.text.split(maxsplit=1)
     text = parts[1] if len(parts) > 1 else None
@@ -522,9 +692,9 @@ def broadcast_command(message):
                 if any(k in err for k in (
                         "blocked", "chat not found", "kicked", "deactivated")):
                     known_chats.discard(cid)
-            time.sleep(0.05)  # stay under Telegram rate limits
+            time.sleep(0.05)
 
-        save_chats(known_chats)
+        save_chats()
         try:
             bot.edit_message_text(
                 f"✅ Broadcast finished\nSent: {sent}\nFailed: {failed}",
@@ -535,7 +705,6 @@ def broadcast_command(message):
     threading.Thread(target=run_broadcast, daemon=True).start()
 
 
-# ---------------- RANDOM BIBLE VERSE BROADCAST (owner only) ----------------
 @bot.message_handler(commands=["verse"])
 def verse_command(message):
     if not is_owner(message.from_user.id):
@@ -556,63 +725,253 @@ def verse_command(message):
 @bot.message_handler(commands=["stats"])
 def stats_command(message):
     if is_owner(message.from_user.id):
-        bot.reply_to(message, f"Chats saved: {len(known_chats)}")
-@bot.message_handler(commands=["hs"])
-def history_command(message):
-    track_chat(message)
-    target_id = None
-    parts = message.text.split(maxsplit=1)
-
-    if message.reply_to_message and message.reply_to_message.from_user:
-        target_id = str(message.reply_to_message.from_user.id)
-    elif len(parts) > 1:
-        wanted = parts[1].strip().lstrip("@").lower()
-        for uid, entry in names_db.items():
-            if any(h["username"].lower() == wanted for h in entry["history"]):
-                target_id = uid
-                break
-    else:
-        bot.reply_to(message, "Usage: /hs username, or reply to a message with /hs")
-        return
-
-    entry = names_db.get(target_id) if target_id else None
-    if not entry:
         bot.reply_to(
             message,
-            "I have no record of that user")
-        return
-    if entry.get("hidden"):
-        bot.reply_to(message, "This user has chosen to hide their history.")
-        return
-    names, unames = [], []
-    for h in reversed(entry["history"]):
-        if h["name"] and h["name"] not in names:
-            names.append(h["name"])
-        if h["username"] and h["username"] not in unames:
-            unames.append(h["username"])
+            f"Chats saved: {len(known_chats)}\nGroups: {len(groups_db)}\n"
+            f"People remembered: {len(memory_db)}")
 
-    text = "<b>History</b>\n" + html.escape(names[0] if names else "Unknown")
-    text += "\n\n<b>Names used</b>\n"
-    text += "\n".join(f"• {html.escape(n)}" for n in names) or "• None"
-    text += "\n\n<b>Usernames used</b>\n"
-    text += "\n".join(f"• @{html.escape(u)}" for u in unames) or "• None"
-    safe_reply(message, text, parse_mode="HTML")
 
-@bot.message_handler(commands=["hidehistory"])
-def hide_history_command(message):
+# ---------------- GROUP MONITORING (owner only) ----------------
+@bot.my_chat_member_handler()
+def on_bot_status_change(update):
+    chat = update.chat
+    if chat.type not in ("group", "supergroup") or not OWNER_ID:
+        return
+    new = update.new_chat_member.status
+    adder = update.from_user
+    adder_name = (f"{adder.first_name} (@{adder.username})"
+                  if adder.username else adder.first_name)
+    if new in ("member", "administrator"):
+        groups_db[str(chat.id)] = {"title": chat.title or "Unnamed"}
+        save_groups()
+        note = (f"✅ Jay was added to: {chat.title}\nID: {chat.id}\n"
+                f"By: {adder_name}")
+    elif new in ("left", "kicked"):
+        groups_db.pop(str(chat.id), None)
+        save_groups()
+        note = (f"❌ Jay was removed from: {chat.title}\nID: {chat.id}\n"
+                f"By: {adder_name}")
+    else:
+        return
+    try:
+        bot.send_message(OWNER_ID, note)
+    except Exception:
+        pass
+
+
+@bot.message_handler(commands=["groups"])
+def groups_command(message):
+    if message.chat.type != "private" or not is_owner(message.from_user.id):
+        return
+    if not groups_db:
+        bot.reply_to(message, "I have not seen any groups yet.")
+        return
+
+    me = get_bot_info().id
+    lines, dead = [], []
+    for i, (gid, info) in enumerate(list(groups_db.items()), 1):
+        try:
+            count = bot.get_chat_member_count(int(gid))
+            status = bot.get_chat_member(int(gid), me).status
+            role = "admin" if status == "administrator" else "member"
+            username = bot.get_chat(int(gid)).username
+            link = f"\n    https://t.me/{username}" if username else ""
+            lines.append(
+                f"{i}. {html.escape(info['title'])}\n"
+                f"    ID: {gid} | {count} members | Jay is {role}{link}")
+        except Exception:
+            dead.append(gid)
+
+    for gid in dead:
+        groups_db.pop(gid, None)
+    if dead:
+        save_groups()
+
+    text = f"📋 <b>Groups ({len(lines)})</b>\n\n" + "\n\n".join(lines)
+    for start in range(0, len(text), 3800):
+        bot.send_message(
+            message.chat.id, text[start:start + 3800], parse_mode="HTML")
+
+
+@bot.message_handler(commands=["leavegroup"])
+def leave_group_command(message):
+    if message.chat.type != "private" or not is_owner(message.from_user.id):
+        return
+    parts = message.text.split()
+    if len(parts) < 2:
+        bot.reply_to(message, "Usage: /leavegroup group_id")
+        return
+    try:
+        bot.leave_chat(int(parts[1]))
+        groups_db.pop(parts[1], None)
+        save_groups()
+        bot.reply_to(message, "Left the group.")
+    except Exception as e:
+        bot.reply_to(message, f"Could not leave: {e}")
+
+
+# ---------------- TIKTOK ----------------
+TIKTOK_REGEX = re.compile(r"https?://(?:[a-z]+\.)?tiktok\.com/\S+", re.IGNORECASE)
+
+
+def download_tiktok(url, prefix):
+    opts = {
+        "outtmpl": f"{prefix}.%(ext)s",
+        "format": "mp4/best",
+        "quiet": True,
+        "noplaylist": True,
+        "max_filesize": 49 * 1024 * 1024,
+        "socket_timeout": 30,
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        return ydl.prepare_filename(info), (info.get("title") or "")
+
+
+def send_tiktok(message, url):
+    if yt_dlp is None:
+        bot.reply_to(message, "TikTok downloads are not installed on this server.")
+        return
+    status = bot.reply_to(message, "⏬ Downloading your TikTok...")
+    prefix = f"tt_{message.message_id}"
+    try:
+        path, title = download_tiktok(url, prefix)
+        with open(path, "rb") as video:
+            bot.send_video(
+                message.chat.id, video, caption=title[:200],
+                reply_to_message_id=message.message_id,
+                supports_streaming=True)
+        bot.delete_message(status.chat.id, status.message_id)
+    except Exception as e:
+        print(f"TikTok error: {e}")
+        try:
+            bot.edit_message_text(
+                "⚠️ Sorry, I could not download that video. The link may be "
+                "private, removed, or larger than 50 MB.",
+                chat_id=status.chat.id, message_id=status.message_id)
+        except Exception:
+            pass
+    finally:
+        for f in glob.glob(f"{prefix}.*"):
+            try:
+                os.remove(f)
+            except Exception:
+                pass
+
+
+@bot.message_handler(commands=["tt", "tiktok"])
+def tiktok_command(message):
     track_chat(message)
-    entry = names_db.setdefault(
-        str(message.from_user.id), {"hidden": False, "history": []})
-    entry["hidden"] = not entry.get("hidden", False)
-    save_names()
-    state = "hidden" if entry["hidden"] else "visible again"
-    bot.reply_to(message, f"Your name history is now {state}.")
+    text = message.text
+    if message.reply_to_message:
+        text += " " + (message.reply_to_message.text
+                       or message.reply_to_message.caption or "")
+    match = TIKTOK_REGEX.search(text)
+    if not match:
+        bot.reply_to(message, "Usage: /tt tiktok-link, or reply to a link with /tt")
+        return
+    send_tiktok(message, match.group(0))
 
-@bot.message_handler(commands=["forgetme"])
-def forget_me(message):
-    memory_db.pop(str(message.from_user.id), None)
-    save_memory()
-    bot.reply_to(message, "Done. I have forgotten our past conversations.")
+
+@bot.message_handler(
+    func=lambda m: (m.chat.type == "private" and m.text
+                    and not m.text.startswith("/")
+                    and TIKTOK_REGEX.search(m.text)),
+    content_types=["text"])
+def tiktok_auto(message):
+    track_chat(message)
+    if not check_channel_membership(message):
+        return
+    send_tiktok(message, TIKTOK_REGEX.search(message.text).group(0))
+
+
+# ---------------- MUSIC ----------------
+MUSIC_MAX_SECONDS = 15 * 60
+music_slots = threading.Semaphore(2)   # at most 2 downloads at once
+
+
+def download_song(query, prefix):
+    target = query if re.match(r"https?://", query) else f"ytsearch1:{query}"
+    opts = {
+        "outtmpl": f"{prefix}.%(ext)s",
+        "format": "bestaudio[ext=m4a]/bestaudio/best",
+        "quiet": True,
+        "noplaylist": True,
+        "max_filesize": 49 * 1024 * 1024,
+        "socket_timeout": 30,
+        "match_filter": yt_dlp.utils.match_filter_func(
+            f"duration <= {MUSIC_MAX_SECONDS}"),
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(target, download=True)
+    if info and info.get("entries"):
+        entries = [e for e in info["entries"] if e]
+        info = entries[0] if entries else None
+    files = [f for f in glob.glob(f"{prefix}.*")
+             if not f.endswith((".part", ".ytdl"))]
+    if not info or not files:
+        return None
+    return files[0], info
+
+
+def send_song(message, query):
+    if yt_dlp is None:
+        bot.reply_to(message, "Music downloads are not installed on this server.")
+        return
+    if not music_slots.acquire(blocking=False):
+        bot.reply_to(message, "I am busy with other songs right now. Try again in a minute.")
+        return
+
+    status = bot.reply_to(message, "🎧 Looking for your song...")
+    prefix = f"song_{message.message_id}"
+    try:
+        result = download_song(query, prefix)
+        if not result:
+            raise RuntimeError("no result")
+        path, info = result
+        with open(path, "rb") as audio:
+            bot.send_audio(
+                message.chat.id, audio,
+                title=(info.get("track") or info.get("title") or "")[:64],
+                performer=(info.get("artist") or info.get("uploader") or "")[:64],
+                duration=int(info.get("duration") or 0),
+                reply_to_message_id=message.message_id)
+        try:
+            bot.delete_message(status.chat.id, status.message_id)
+        except Exception:
+            pass
+    except Exception as e:
+        print(f"Music error: {e}")
+        try:
+            bot.edit_message_text(
+                "⚠️ I could not get that song. It may be longer than 15 minutes, "
+                "blocked, or not found.",
+                chat_id=status.chat.id, message_id=status.message_id)
+        except Exception:
+            pass
+    finally:
+        for f in glob.glob(f"{prefix}.*"):
+            try:
+                os.remove(f)
+            except Exception:
+                pass
+        music_slots.release()
+
+
+@bot.message_handler(commands=["play", "song"])
+def play_command(message):
+    track_chat(message)
+    parts = message.text.split(maxsplit=1)
+    query = parts[1].strip() if len(parts) > 1 else ""
+    if not query and message.reply_to_message:
+        query = (message.reply_to_message.text
+                 or message.reply_to_message.caption or "").strip()
+    if not query:
+        bot.reply_to(message, "Usage: /play song name, or /play youtube-link")
+        return
+    threading.Thread(
+        target=send_song, args=(message, query[:200]), daemon=True).start()
+
 
 # ---------------------------------------------------------------
 # STICKERS
@@ -621,14 +980,13 @@ def forget_me(message):
 def handler_sticker(message):
     track_chat(message)
 
-    # In groups, reply only when the sticker is a reply to Jay
     if message.chat.type != "private" and not is_reply_to_bot(message):
         return
 
     chosen = None
 
     # Nayella: answer from the same sticker pack she sent from
-    if message.from_user.id == SPOUSE_ID:
+    if is_spouse(message.from_user):
         set_name = message.sticker.set_name
         if set_name:
             try:
@@ -638,7 +996,7 @@ def handler_sticker(message):
             except Exception as e:
                 print(f"Sticker pack error: {e}")
 
-    # Everyone else (or if her pack could not be read): Jay's own stickers
+    # Everyone else: Jay's own stickers
     if not chosen and sticker_list:
         chosen = random.choice(sticker_list)
 
@@ -652,6 +1010,7 @@ def handler_sticker(message):
     except Exception as e:
         print(f"Sticker send error: {e}")
 
+
 # ---------------------------------------------------------------
 # VOICE NOTES
 # ---------------------------------------------------------------
@@ -664,11 +1023,8 @@ async def generate_young_male_voice(text, output_filename):
 def handle_voice(message):
     track_chat(message)
 
-    # In groups, ignore voice notes that are not addressed to Jay
-    # (voice notes have no caption, so the person must reply to Jay)
     if not is_addressed(message):
         return
-
     if not check_channel_membership(message):
         return
 
@@ -705,11 +1061,9 @@ def handle_voice(message):
             try:
                 bot.edit_message_text(
                     ai_reply, chat_id=message.chat.id,
-                    message_id=status_msg.message_id, parse_mode="HTML")
-            except Exception:
-                bot.edit_message_text(
-                    ai_reply, chat_id=message.chat.id,
                     message_id=status_msg.message_id)
+            except Exception:
+                pass
 
             if len(ai_reply) < 300:
                 asyncio.run(generate_young_male_voice(ai_reply, reply_audio))
@@ -717,7 +1071,7 @@ def handle_voice(message):
                     bot.send_voice(message.chat.id, voice_out)
         else:
             bot.edit_message_text(
-                "Sorry, I could not understand that audio clearly.",
+                "⚠️ Sorry, I could not understand that audio clearly.",
                 chat_id=message.chat.id, message_id=status_msg.message_id)
 
     except Exception as e:
@@ -732,6 +1086,7 @@ def handle_voice(message):
             if os.path.exists(f):
                 os.remove(f)
 
+
 # ---------------------------------------------------------------
 # PHOTO / VISION
 # ---------------------------------------------------------------
@@ -739,11 +1094,8 @@ def handle_voice(message):
 def handle_photo_vision(message):
     track_chat(message)
 
-    # In groups, ignore photos unless Jay is tagged in the caption
-    # or the photo is a reply to one of Jay's messages
     if not is_addressed(message):
         return
-
     if not check_channel_membership(message):
         return
 
@@ -760,7 +1112,7 @@ def handle_photo_vision(message):
             "Content-Type": "application/json",
         }
         payload = {
-            "model": "qwen/qwen3.8-27b",   # same vision model as before
+            "model": "qwen/qwen3.8-27b",
             "messages": [{
                 "role": "user",
                 "content": [
@@ -795,97 +1147,42 @@ def handle_photo_vision(message):
 
 
 # ---------------------------------------------------------------
-# MAIN TEXT HANDLER (must stay below all command handlers)
+# MAIN TEXT HANDLER (must stay below every command handler)
 # ---------------------------------------------------------------
-TIKTOK_REGEX = re.compile(r"https?://(?:[a-z]+\.)?tiktok\.com/\S+", re.IGNORECASE)
-
-def download_tiktok(url, prefix):
-    opts = {
-        "outtmpl": f"{prefix}.%(ext)s",
-        "format": "mp4/best",
-        "quiet": True,
-        "noplaylist": True,
-        "max_filesize": 49 * 1024 * 1024,   # Telegram bot upload limit is 50 MB
-        "socket_timeout": 30,
-    }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        return ydl.prepare_filename(info), (info.get("title") or "")
-
-
-def send_tiktok(message, url):
-    status = bot.reply_to(message, "⏬ Downloading your TikTok...")
-    prefix = f"tt_{message.message_id}"
-    try:
-        path, title = download_tiktok(url, prefix)
-        with open(path, "rb") as video:
-            bot.send_video(
-                message.chat.id, video, caption=title[:200],
-                reply_to_message_id=message.message_id,
-                supports_streaming=True)
-        bot.delete_message(status.chat.id, status.message_id)
-    except Exception as e:
-        print(f"TikTok error: {e}")
-        try:
-            bot.edit_message_text(
-                "⚠️ Sorry, I could not download that video. The link may be "
-                "private, removed, or larger than 50 MB.",
-                chat_id=status.chat.id, message_id=status.message_id)
-        except Exception:
-            pass
-    finally:
-        for f in glob.glob(f"{prefix}.*"):
-            try:
-                os.remove(f)
-            except Exception:
-                pass
-
-@bot.message_handler(commands=["tt", "tiktok"])
-def tiktok_command(message):
-    track_chat(message)
-    text = message.text
-    if message.reply_to_message:
-        text += " " + (message.reply_to_message.text
-                       or message.reply_to_message.caption or "")
-    match = TIKTOK_REGEX.search(text)
-    if not match:
-        bot.reply_to(message, "Usage: /tt tiktok-link, or reply to a link with /tt")
-        return
-    send_tiktok(message, match.group(0))
-
-
-# In private chats, a pasted TikTok link downloads automatically
-@bot.message_handler(
-    func=lambda m: (m.chat.type == "private" and m.text
-                    and not m.text.startswith("/")
-                    and TIKTOK_REGEX.search(m.text)),
-    content_types=["text"])
-def tiktok_auto(message):
-    track_chat(message)
-    if not check_channel_membership(message):
-        return
-    send_tiktok(message, TIKTOK_REGEX.search(message.text).group(0))
 @bot.message_handler(func=lambda m: True, content_types=["text"])
 def handle_all_text(message):
     track_chat(message)
 
-    # unknown slash commands are ignored
     if message.text.startswith("/"):
         return
 
-    # in groups, answer only when Jay is addressed
     if not is_addressed(message):
         return
 
     if not check_channel_membership(message):
         return
 
+    text = message.text
+
+    # Blue tag, only when someone asks about the creator or asks to tag him
+    if is_boss(message.from_user):
+        if TAG_ME_PATTERN.search(text):
+            safe_reply(message, get_tag())
+            return
+    else:
+        if (CREATOR_PATTERN.search(text) or ABOUT_BOSS_PATTERN.search(text)):
+            safe_reply(message, random.choice(CREATOR_REPLIES).format(tag=get_tag()))
+            return
+        if TAG_PATTERN.search(text):
+            safe_reply(message, get_tag())
+            return
+
     try:
         bot.send_chat_action(message.chat.id, "typing")
     except Exception:
         pass
 
-    ai_reply =     ai_reply = ask_jay(message, message.text)
+    ai_reply = ask_jay(message, text)
     safe_reply(message, ai_reply, parse_mode="HTML")
 
 
@@ -893,7 +1190,6 @@ def handle_all_text(message):
 # START
 # ---------------------------------------------------------------
 if __name__ == "__main__":
-    # clear any leftover webhook so polling works
     try:
         bot.remove_webhook()
     except Exception as e:
@@ -907,4 +1203,3 @@ if __name__ == "__main__":
 
     print("Jay is live...")
     bot.infinity_polling(skip_pending=True, timeout=30, long_polling_timeout=30)
-
