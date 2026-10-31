@@ -58,7 +58,7 @@ CHANNEL_USERNAME = "@Jossydynasty"
 OWNER_ID = getattr(config, "OWNER_ID", 0)
 OWNER_USERNAME = "Simp4Jossy"
 SPOUSE_ID = 8674361049
-SPOUSE_USERNAME = "Dear_nayella"
+SPOUSE_USERNAME = "Dearr_nayella"
 
 NAME_PATTERN = re.compile(r"\b(jay|jossy)\b", re.IGNORECASE)
 BOT_INFO = None
@@ -336,7 +336,7 @@ SYSTEM_PROMPT_BASE = (
 
 JAY_FACTS = (
     "\n\nPERSONAL FACTS (always true, treat them as your real life): "
-    "You are married to Nayella (Telegram @Dear_nayella), the love of your "
+    "You are married to Nayella (Telegram @Dearr_nayella), the love of your "
     "life, and you are fiercely loyal to her. When asked, say your wife is "
     "Nayella and speak about her with love and pride. If anyone flirts with "
     "you or hits on you, decline kindly but firmly and say you are a married "
@@ -376,6 +376,37 @@ CREATOR_REPLIES = [
     "Joseph made me. That's him: {tag}",
     "My creator is {tag}.",
 ]
+
+
+WIFE_TAG_PATTERN = re.compile(
+    r"\btag\b.{0,25}\b(wife|wifey|spouse|missus|nayella|"
+    r"your\s+(babe|queen|woman|girl|lady|better\s+half))\b",
+    re.IGNORECASE | re.DOTALL)
+
+HER_TAG_PATTERN = re.compile(r"\btag\s+her\b", re.IGNORECASE)
+
+WIFE_REPLIES = [
+    "That's my wife, {tag} ❤️",
+    "{tag}, my love.",
+    "My queen: {tag}",
+]
+
+
+def get_wife_tag(ping=False):
+    """Clickable tag for Nayella. ping=True notifies her (owner only)."""
+    if ping:
+        return f'<a href="tg://user?id={SPOUSE_ID}">Nayella 💕</a>'
+    return f'<a href="https://t.me/{SPOUSE_USERNAME}">Nayella 💕</a>'
+
+
+def recently_mentioned_wife(user_id):
+    record = memory_db.get(str(user_id))
+    if not record:
+        return False
+    recent = record["messages"][-4:]
+    return any(
+        "nayella" in m["content"].lower() or "wife" in m["content"].lower()
+        for m in recent)
 
 
 def shorten(text, max_sentences=3, max_chars=320):
@@ -1163,6 +1194,14 @@ def handle_all_text(message):
         return
 
     text = message.text
+
+    # Tag the wife (the owner's tag pings her, everyone else gets a plain link)
+    if WIFE_TAG_PATTERN.search(text) or (
+            HER_TAG_PATTERN.search(text)
+            and recently_mentioned_wife(message.from_user.id)):
+        safe_reply(message, random.choice(WIFE_REPLIES).format(
+            tag=get_wife_tag(ping=is_boss(message.from_user))))
+        return
 
     # Blue tag, only when someone asks about the creator or asks to tag him
     if is_boss(message.from_user):
