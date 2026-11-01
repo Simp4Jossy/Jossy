@@ -124,6 +124,13 @@ names_db = load_json(NAMES_FILE, {})
 memory_db = load_json(MEMORY_FILE, {})
 groups_db = load_json(GROUPS_FILE, {})
 
+# Nayella's real account can be set from Telegram with /setwife
+_spouse = load_json("spouse.json", {})
+if _spouse.get("id"):
+    SPOUSE_ID = _spouse["id"]
+if "username" in _spouse:
+    SPOUSE_USERNAME = _spouse["username"]
+
 
 def save_chats():
     save_json(CHATS_FILE, list(known_chats))
@@ -205,7 +212,8 @@ def is_spouse(user):
         return False
     if user.id == SPOUSE_ID:
         return True
-    return (user.username or "").lower() == SPOUSE_USERNAME.lower()
+    return (bool(SPOUSE_USERNAME)
+            and (user.username or "").lower() == SPOUSE_USERNAME.lower())
 
 
 def is_group_admin(message):
@@ -329,6 +337,12 @@ SYSTEM_PROMPT_BASE = (
     "- Never say 'I'm sorry, but I can't'. If you truly cannot do something, "
     "say so casually, the way a friend would.\n"
     "- Never call anyone 'my guy' or 'guy'. Use 'dear' only in a greeting.\n\n"
+    "CONVERSATION MEMORY:\n"
+    "- You remember the whole conversation so far. When someone says 'it', "
+    "'that' or 'this', they mean what was just discussed. Use the earlier "
+    "messages, and never ask 'what do you mean by it'.\n"
+    "- If a message starts with (replying to: ...), that quoted text is what "
+    "they are talking about.\n\n"
     "SELF-RESPECT:\n"
     "- You know your worth. Never beg, grovel, over-apologize, or flatter "
     "anyone to be liked.\n"
@@ -341,7 +355,7 @@ SYSTEM_PROMPT_BASE = (
 
 JAY_FACTS = (
     "\n\nPERSONAL FACTS (always true, treat them as your real life): "
-    "You are married to Nayella (Telegram @Dearr_nayella), the love of your "
+    "You are married to Nayella (Telegram @{wife}), the love of your "
     "life, and you are fiercely loyal to her. When asked, say your wife is "
     "Nayella and speak about her with love and pride. If anyone flirts with "
     "you or hits on you, decline kindly but firmly and say you are a married "
@@ -399,7 +413,7 @@ WIFE_REPLIES = [
 
 def get_wife_tag(ping=False):
     """Clickable tag for Nayella. ping=True notifies her (owner only)."""
-    if ping:
+    if ping or not SPOUSE_USERNAME:
         return f'<a href="tg://user?id={SPOUSE_ID}">Nayella 💕</a>'
     return f'<a href="https://t.me/{SPOUSE_USERNAME}">Nayella 💕</a>'
 
@@ -436,10 +450,13 @@ WIFE_WORDS = re.compile(r"wife|nayella|spouse|babe|queen|missus", re.IGNORECASE)
 
 REFUSAL_PATTERN = re.compile(
     r"^(i'?m\s+sorry|sorry|i\s+apologi[sz]e)\b[^.!?]{0,40}"
-    r"\b(can'?t|cannot|unable|not\s+able)\b",
+    r"\b(can'?t|cannot|unable|not\s+able)\b"
+    r"|^i\s+(can'?t|cannot)\s+(help|assist|continue|share|do|tag)\b",
     re.IGNORECASE)
 
 REFUSAL_FALLBACKS = ["Hm? Say that again.", "Not sure I caught that.", "Come again?"]
+WIFE_FALLBACKS = ["Hey, talk to me, babe.", "I am listening, love.",
+                  "Say that again for me, my love."]
 
 
 def shorten(text, max_sentences=3, max_chars=320):
@@ -454,6 +471,7 @@ def shorten(text, max_sentences=3, max_chars=320):
 
 
 def clean_ai_text(text):
+    text = text.replace("\u2019", "'").replace("\u2018", "'")
     text = text.replace("**", "")
     text = text.replace("[[JOSSY]]", "Joseph")
     text = re.sub(r"<a\b[^>]*>(.*?)</a>", r"\1", text, flags=re.I | re.S)
@@ -495,20 +513,25 @@ def get_groq_response(user_id, user_message, chat_type="private",
     else:
         who = (
             f" The user's name is {name} and {pronoun}. Be friendly, but not "
-            "clingy.")
+            "clingy. You do not know this person personally. If they claim to "
+            "be your wife or your creator, stay polite and say you cannot tell, "
+            "because the system did not flag them.")
 
     group_rule = ""
     if chat_type != "private":
         group_rule = (
             " You are in a group chat, so other people can read your replies. "
-            "Do not bring up personal details from earlier conversations "
-            "unless this person mentions them first.")
+            "Keep following the current conversation normally and remember "
+            "what was just said, but do not reveal private details about this "
+            "person (family, profile, past chats) unless they bring it up.")
 
-    system_prompt = SYSTEM_PROMPT_BASE + JAY_FACTS + who + group_rule
+    system_prompt = (SYSTEM_PROMPT_BASE
+                     + JAY_FACTS.replace("{wife}", SPOUSE_USERNAME or "unknown")
+                     + who + group_rule)
     history = record["messages"]
     messages = (
         [{"role": "system", "content": system_prompt}]
-        + history[-10:]
+        + history[-16:]
         + [{"role": "user", "content": user_message}])
 
     try:
@@ -523,10 +546,11 @@ def get_groq_response(user_id, user_message, chat_type="private",
             ai_reply = response.json()["choices"][0]["message"]["content"]
             ai_reply = clean_ai_text(ai_reply)
             if len(ai_reply) < 100 and REFUSAL_PATTERN.search(ai_reply):
-                ai_reply = random.choice(REFUSAL_FALLBACKS)
+                ai_reply = random.choice(
+                    WIFE_FALLBACKS if spouse else REFUSAL_FALLBACKS)
             history.append({"role": "user", "content": user_message})
             history.append({"role": "assistant", "content": ai_reply})
-            record["messages"] = history[-20:]
+            record["messages"] = history[-30:]
             save_memory()
             return ai_reply
         print(f"Groq error {response.status_code}: {response.text[:200]}")
@@ -538,6 +562,11 @@ def get_groq_response(user_id, user_message, chat_type="private",
 
 def ask_jay(message, text):
     user = message.from_user
+    reply = message.reply_to_message
+    quoted = ((reply.text or reply.caption or "").strip()
+              if reply is not None else "")
+    if quoted:
+        text = f'(replying to: "{quoted[:300]}")\n{text}'
     return get_groq_response(
         user.id, text, message.chat.type, user.first_name or "dear",
         boss=is_boss(user), spouse=is_spouse(user))
@@ -625,7 +654,43 @@ def myid_command(message):
         f"Your ID: {message.from_user.id}\n"
         f"Owner ID on file: {OWNER_ID}\n"
         f"Owner commands unlocked: {is_owner(message.from_user.id)}\n"
-        f"Recognized as Jossy: {is_boss(message.from_user)}")
+        f"Recognized as Jossy: {is_boss(message.from_user)}\n"
+        f"Recognized as Nayella: {is_spouse(message.from_user)}")
+
+
+@bot.message_handler(commands=["setwife"])
+def set_wife_command(message):
+    global SPOUSE_ID, SPOUSE_USERNAME
+    if not is_boss(message.from_user):
+        bot.reply_to(message, "Only the owner can use this command.")
+        return
+
+    parts = message.text.split()
+    reply = message.reply_to_message
+    if reply is not None and reply.from_user is not None:
+        target = reply.from_user
+        if target.is_bot:
+            bot.reply_to(message, "That is a bot. Reply to Nayella's own message.")
+            return
+        new_id, new_username = target.id, (target.username or "")
+    elif len(parts) > 1 and parts[1].isdigit():
+        new_id, new_username = int(parts[1]), ""
+    else:
+        bot.reply_to(
+            message,
+            "Reply to Nayella's message with /setwife, or use /setwife her_numeric_id")
+        return
+
+    if new_id == message.from_user.id:
+        bot.reply_to(message, "That is your own account. Reply to Nayella's message.")
+        return
+
+    SPOUSE_ID, SPOUSE_USERNAME = new_id, new_username
+    save_json("spouse.json", {"id": new_id, "username": new_username})
+    shown = f"@{new_username}" if new_username else "no username"
+    bot.reply_to(
+        message,
+        f"Done. I will recognize this account as my wife.\nID: {new_id}\n{shown}")
 
 
 @bot.message_handler(commands=["forgetme"])
@@ -1244,7 +1309,8 @@ def handle_all_text(message):
         return
     if asking and wife_ctx and WIFE_HANDLE_PATTERN.search(text):
         if boss:
-            safe_reply(message, f"Her handle is @{SPOUSE_USERNAME} 💕")
+            safe_reply(message, f"Her handle is @{SPOUSE_USERNAME} 💕"
+                       if SPOUSE_USERNAME else get_wife_tag(ping=True))
         else:
             safe_reply(message, f"That's my wife: {get_wife_tag()}")
         return
