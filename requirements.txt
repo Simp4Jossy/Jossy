@@ -3,3 +3,4 @@ requests
 edge-tts
 schedule
 yt-dlp
+tzdata

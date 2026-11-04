@@ -35,6 +35,18 @@ except Exception:
     bible = None
 
 try:
+    import timeutil
+except Exception as e:
+    timeutil = None
+    print(f"timeutil.py did not load: {e}")
+
+try:
+    import quiz
+except Exception as e:
+    quiz = None
+    print(f"quiz.py did not load: {e}")
+
+try:
     import admin
 except Exception as e:
     admin = None
@@ -48,7 +60,7 @@ except Exception:
 
 init_db()
 
-bot = telebot.TeleBot(TELEGRAM_TOKEN)
+bot = telebot.TeleBot(TELEGRAM_TOKEN, num_threads=8)
 if admin:
     admin.register_admin_handlers(bot)
 
@@ -57,6 +69,11 @@ CHANNEL_USERNAME = "@Jossydynasty"
 # OWNER_ID must also be set in config.py ON THE PANEL (OWNER_ID = 123456789)
 OWNER_ID = getattr(config, "OWNER_ID", 0)
 OWNER_USERNAME = "Simp4Jossy"
+# Add TIMEZONE = "Africa/Lagos" (or your zone) to config.py to change this
+DEFAULT_TZ = getattr(config, "TIMEZONE", "Africa/Lagos")
+
+if quiz:
+    quiz.register_quiz_handlers(bot, GROK_API_KEY, OWNER_ID)
 SPOUSE_ID = 8674361049
 SPOUSE_USERNAME = "Dearr_nayella"
 
@@ -337,6 +354,10 @@ SYSTEM_PROMPT_BASE = (
     "- Never say 'I'm sorry, but I can't'. If you truly cannot do something, "
     "say so casually, the way a friend would.\n"
     "- Never call anyone 'my guy' or 'guy'. Use 'dear' only in a greeting.\n\n"
+    "BIBLE VERSES:\n"
+    "- When you quote a Bible verse, write the reference first (like Psalm 23:1), "
+    "then put ONLY the verse text between [[Q]] and [[/Q]]. Quote it as "
+    "accurately as you can and never invent a verse.\n\n"
     "CONVERSATION MEMORY:\n"
     "- You remember the whole conversation so far. When someone says 'it', "
     "'that' or 'this', they mean what was just discussed. Use the earlier "
@@ -470,18 +491,57 @@ def shorten(text, max_sentences=3, max_chars=320):
     return out.strip()
 
 
+QUOTE_RE = re.compile(r"\[\[Q\]\](.+?)\[\[/Q\]\]", re.DOTALL)
+
+
 def clean_ai_text(text):
+    """Returns (html_text, plain_text). Bible quotes become Telegram quote blocks."""
     text = text.replace("\u2019", "'").replace("\u2018", "'")
     text = text.replace("**", "")
     text = text.replace("[[JOSSY]]", "Joseph")
     text = re.sub(r"<a\b[^>]*>(.*?)</a>", r"\1", text, flags=re.I | re.S)
     text = re.sub(r"@(simp4jossy|jossy|joseph)\b", "Joseph", text, flags=re.I)
-    return shorten(text.strip())
+
+    quotes = []
+
+    def _stash(m):
+        quotes.append(" ".join(m.group(1).split())[:600].strip(' "'))
+        return f" QZQ{len(quotes) - 1}QZQ "
+
+    text = QUOTE_RE.sub(_stash, text)
+    text = text.replace("[[Q]]", "").replace("[[/Q]]", "")
+    short = shorten(text.strip(), max_sentences=3 + len(quotes),
+                    max_chars=320 + 80 * len(quotes))
+    for i in range(len(quotes)):
+        if f"QZQ{i}QZQ" not in short:
+            short += f" QZQ{i}QZQ"
+
+    html_text, plain_text = html.escape(short, quote=False), short
+    for i, q in enumerate(quotes):
+        tag = f"QZQ{i}QZQ"
+        html_text = html_text.replace(
+            tag, f"\n<blockquote>{html.escape(q, quote=False)}</blockquote>\n")
+        plain_text = plain_text.replace(tag, f'"{q}"')
+    return html_text.strip(), plain_text.strip()
 
 
 # ---------------------------------------------------------------
 # AI CHAT (memory is per person, not per chat)
 # ---------------------------------------------------------------
+def user_tz(user_id):
+    record = memory_db.get(str(user_id)) or {}
+    return record.get("profile", {}).get("tz") or DEFAULT_TZ
+
+
+def remember_exchange(user_id, user_text, reply_text):
+    """Store a question and answer that were handled without the AI."""
+    record = memory_db.setdefault(str(user_id), {"profile": {}, "messages": []})
+    record["messages"].append({"role": "user", "content": user_text})
+    record["messages"].append({"role": "assistant", "content": reply_text})
+    record["messages"] = record["messages"][-30:]
+    save_memory()
+
+
 def get_groq_response(user_id, user_message, chat_type="private",
                       display_name="dear", boss=False, spouse=False):
     url = "https://api.groq.com/openai/v1/chat/completions"
@@ -525,9 +585,16 @@ def get_groq_response(user_id, user_message, chat_type="private",
             "what was just said, but do not reveal private details about this "
             "person (family, profile, past chats) unless they bring it up.")
 
+    time_line = ""
+    if timeutil:
+        try:
+            time_line = " " + timeutil.prompt_line(user_tz(user_id))
+        except Exception:
+            time_line = ""
+
     system_prompt = (SYSTEM_PROMPT_BASE
                      + JAY_FACTS.replace("{wife}", SPOUSE_USERNAME or "unknown")
-                     + who + group_rule)
+                     + who + group_rule + time_line)
     history = record["messages"]
     messages = (
         [{"role": "system", "content": system_prompt}]
@@ -544,12 +611,12 @@ def get_groq_response(user_id, user_message, chat_type="private",
             })
         if response.status_code == 200:
             ai_reply = response.json()["choices"][0]["message"]["content"]
-            ai_reply = clean_ai_text(ai_reply)
-            if len(ai_reply) < 100 and REFUSAL_PATTERN.search(ai_reply):
-                ai_reply = random.choice(
+            ai_reply, plain_reply = clean_ai_text(ai_reply)
+            if len(plain_reply) < 100 and REFUSAL_PATTERN.search(plain_reply):
+                plain_reply = ai_reply = random.choice(
                     WIFE_FALLBACKS if spouse else REFUSAL_FALLBACKS)
             history.append({"role": "user", "content": user_message})
-            history.append({"role": "assistant", "content": ai_reply})
+            history.append({"role": "assistant", "content": plain_reply})
             record["messages"] = history[-30:]
             save_memory()
             return ai_reply
@@ -592,7 +659,7 @@ def process_name(message):
     name = message.text.strip()
     record = memory_db.setdefault(
         str(message.from_user.id), {"profile": {}, "messages": []})
-    record["profile"] = {"name": name, "gender": "unknown"}
+    record["profile"].update({"name": name, "gender": "unknown"})
     save_memory()
     bot.send_message(
         message.chat.id, f"Nice to meet you, {name}. Are you male or female?")
@@ -641,6 +708,9 @@ def help_command(message):
         "• /hidehistory - Hide or show your own history\n"
         "• /forgetme - Clear what I remember about you\n"
         "• /play - Play a song (name or link)\n"
+        "• /quiz - Start a quiz game\n"
+        "• /leaderboard - Quiz leaderboard\n"
+        "• /time - Time anywhere (like /time London)\n"
         "• /tt - Download a TikTok video\n\n"
         "Just chat with me normally. In groups, call 'Jay' or reply to my "
         "messages. You can also send pictures and voice notes!")
@@ -691,6 +761,43 @@ def set_wife_command(message):
     bot.reply_to(
         message,
         f"Done. I will recognize this account as my wife.\nID: {new_id}\n{shown}")
+
+
+@bot.message_handler(commands=["time"])
+def time_command(message):
+    track_chat(message)
+    if not timeutil:
+        bot.reply_to(message, "Time lookups are not available right now.")
+        return
+    parts = message.text.split(maxsplit=1)
+    place = parts[1].strip() if len(parts) > 1 else ""
+    query = f"what time is it in {place}" if place else "what time is it"
+    answer = timeutil.answer_time_question(query, user_tz(message.from_user.id))
+    bot.reply_to(message, answer or "Not sure about that place. Try a big city.")
+
+
+@bot.message_handler(commands=["timezone"])
+def timezone_command(message):
+    track_chat(message)
+    if not timeutil:
+        bot.reply_to(message, "Timezones are not available right now.")
+        return
+    uid = message.from_user.id
+    parts = message.text.split(maxsplit=1)
+    if len(parts) < 2:
+        bot.reply_to(
+            message,
+            f"Your timezone is {user_tz(uid)}.\n"
+            "Change it with /timezone and a city, for example /timezone London")
+        return
+    zone = timeutil.find_zone(parts[1])
+    if not zone:
+        bot.reply_to(message, "I do not know that one. Try a big city, like /timezone London")
+        return
+    record = memory_db.setdefault(str(uid), {"profile": {}, "messages": []})
+    record["profile"]["tz"] = zone
+    save_memory()
+    bot.reply_to(message, f"Done. I will use {zone} for your time.")
 
 
 @bot.message_handler(commands=["forgetme"])
@@ -848,7 +955,7 @@ def verse_command(message):
     bot.reply_to(message, "Sending a random verse to everyone...")
     threading.Thread(
         target=bible.broadcast_verse,
-        args=(bot, "📖 *Verse of the Moment*"),
+        args=(bot, "📖 <b>Verse of the Moment</b>"),
         daemon=True,
     ).start()
 
@@ -1189,15 +1296,21 @@ def handle_voice(message):
                 pass
 
             ai_reply = ask_jay(message, user_text)
+            speech = re.sub(r"<[^>]+>", "", html.unescape(ai_reply))
             try:
                 bot.edit_message_text(
                     ai_reply, chat_id=message.chat.id,
-                    message_id=status_msg.message_id)
+                    message_id=status_msg.message_id, parse_mode="HTML")
             except Exception:
-                pass
+                try:
+                    bot.edit_message_text(
+                        speech, chat_id=message.chat.id,
+                        message_id=status_msg.message_id)
+                except Exception:
+                    pass
 
-            if len(ai_reply) < 300:
-                asyncio.run(generate_young_male_voice(ai_reply, reply_audio))
+            if len(speech) < 300:
+                asyncio.run(generate_young_male_voice(speech, reply_audio))
                 with open(reply_audio, "rb") as voice_out:
                     bot.send_voice(message.chat.id, voice_out)
         else:
@@ -1325,6 +1438,33 @@ def handle_all_text(message):
         safe_reply(message, random.choice(CREATOR_REPLIES).format(tag=get_tag()))
         return
 
+    # Time and date questions (in the person's own timezone, or a city they name)
+    if timeutil:
+        time_answer = timeutil.answer_time_question(text, user_tz(user.id))
+        if time_answer:
+            remember_exchange(user.id, text, time_answer)
+            safe_reply(message, time_answer)
+            return
+
+    # Bible references: show the real verse in a quote block
+    if bible and hasattr(bible, "find_reference"):
+        ref = bible.find_reference(text)
+        found = bible.lookup_verse(ref) if ref else None
+        if found:
+            ref_name, verse_text = found
+            verse_html = bible.format_verse_html(ref_name, verse_text)
+            wants_more = re.search(
+                r"\b(think|mean|explain|about|why|how|thought|feel|opinion|"
+                r"understand|teach|lesson|say|says|interpret)\b", text, re.I)
+            if not wants_more:
+                remember_exchange(user.id, text, f"{ref_name}: {verse_text}")
+                safe_reply(message, verse_html)
+                return
+            ai = ask_jay(
+                message, f"{text}\n\n[The verse text, {ref_name}: {verse_text}]")
+            safe_reply(message, verse_html + "\n\n" + ai)
+            return
+
     try:
         bot.send_chat_action(message.chat.id, "typing")
     except Exception:
@@ -1350,4 +1490,6 @@ if __name__ == "__main__":
             print(f"Could not start the Bible scheduler: {e}")
 
     print("Jay is live...")
-    bot.infinity_polling(skip_pending=True, timeout=30, long_polling_timeout=30)
+    bot.infinity_polling(
+        skip_pending=True, timeout=30, long_polling_timeout=30,
+        allowed_updates=["message", "callback_query", "poll_answer", "my_chat_member"])
