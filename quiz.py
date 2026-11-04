@@ -13,21 +13,44 @@ from telebot import types
 
 POLL_SECONDS = 15        # time to answer each question (shows as a timer on the poll)
 PAUSE_BETWEEN = 3        # seconds between questions
+# True : normal polls. Nobody sees the right answer until the timer ends (no lightbulb).
+# False: Telegram quiz polls. Each voter sees right/wrong straight away and gets the
+#        lightbulb explanation, but the answer is not hidden from them.
+HIDE_ANSWER_UNTIL_TIME_UP = True
 STATS_FILE = "quiz_stats.json"
+SEEN_FILE = "quiz_seen.json"   # remembers recent questions so games do not repeat
 
 CATEGORIES = {
-    "general": {"label": "🌍 General Knowledge", "topic": "general knowledge", "otdb": 9},
-    "history": {"label": "📜 History", "topic": "world history", "otdb": 23},
-    "science": {"label": "🔬 Science", "topic": "science and nature", "otdb": 17},
+    "general": {"label": "🌍 General Knowledge", "topic": "general knowledge", "otdb": 9,
+                "focus": ["pop culture", "food and drink", "sports", "technology",
+                          "animals", "famous people", "inventions", "words and language"]},
+    "history": {"label": "📜 History", "topic": "world history", "otdb": 23,
+                "focus": ["ancient civilizations", "the world wars", "African history",
+                          "medieval Europe", "famous leaders", "revolutions",
+                          "exploration", "the Cold War"]},
+    "science": {"label": "🔬 Science", "topic": "science and nature", "otdb": 17,
+                "focus": ["space", "the human body", "chemistry", "physics",
+                          "animals and plants", "earth and weather", "inventions",
+                          "computers"]},
     "art": {"label": "🎨 Art History",
             "topic": "art history (artists, movements, famous works, museums)",
-            "otdb": 25, "ai_first": True},
+            "otdb": 25, "ai_first": True,
+            "focus": ["the Renaissance", "Baroque", "Impressionism", "modern art",
+                      "Surrealism", "famous painters", "sculpture",
+                      "museums and galleries", "ancient and classical art"]},
     "geo": {"label": "🗺️ Geography",
             "topic": "geography (countries, capitals, rivers, mountains, landmarks)",
-            "otdb": 22},
+            "otdb": 22,
+            "focus": ["capitals", "rivers and lakes", "mountains", "African countries",
+                      "islands", "flags", "deserts and oceans", "landmarks"]},
     "web3": {"label": "⛓️ Web3",
              "topic": "Web3, blockchain, cryptocurrency, NFTs, DeFi and Ethereum",
-             "otdb": None},
+             "otdb": None,
+             "focus": ["Bitcoin basics and history", "Ethereum and smart contracts",
+                       "wallets and security", "NFTs and digital ownership",
+                       "DeFi and stablecoins", "DAOs and governance",
+                       "Layer 2 and scaling", "consensus mechanisms",
+                       "famous crypto events", "tokenomics"]},
 }
 DIFFICULTIES = {"easy": ("🟢 Easy", 1.0), "medium": ("🟡 Medium", 1.5),
                 "hard": ("🔴 Hard", 2.0)}
@@ -77,6 +100,105 @@ WEB3_BANK = [
      ["Mine blocks faster", "Hide wallet balances", "Create new tokens"]),
     ("hard", "Which programming language is most used for Ethereum smart contracts?",
      "Solidity", ["Rust only", "Haskell", "COBOL"]),
+    # ----- more easy -----
+    ("easy", "Which cryptocurrency was created first?", "Bitcoin",
+     ["Ethereum", "Dogecoin", "Litecoin"]),
+    ("easy", "What is a blockchain?", "A shared digital ledger of linked blocks of records",
+     ["A type of crypto wallet", "A mining computer", "A paper contract"]),
+    ("easy", "What is the process of creating new Bitcoin called?", "Mining",
+     ["Staking", "Swapping", "Bridging"]),
+    ("easy", "Which of these is a popular crypto wallet app?", "MetaMask",
+     ["Photoshop", "Spotify", "WhatsApp"]),
+    ("easy", "What does 'HODL' commonly mean in crypto?", "Holding your crypto long term",
+     ["Selling everything quickly", "Hacking a blockchain", "A type of token"]),
+    ("easy", "What is a private key used for?",
+     "Proving ownership and signing transactions",
+     ["Mining blocks", "Buying NFTs at a discount", "Creating new coins"]),
+    ("easy", "SOL is the native coin of which blockchain?", "Solana",
+     ["Cardano", "Polkadot", "Avalanche"]),
+    ("easy", "What is a stablecoin?", "A token designed to hold a steady value, like $1",
+     ["A coin that only goes up", "A coin that cannot be traded", "A coin mined with a GPU"]),
+    ("easy", "What does DEX stand for?", "Decentralized Exchange",
+     ["Digital Express", "Direct Exchange", "Dynamic Escrow"]),
+    ("easy", "What does 'Web3' mainly refer to?",
+     "A decentralized version of the internet built on blockchains",
+     ["The third version of Wi-Fi", "A faster 5G network", "A new web browser"]),
+    ("easy", "What is Dogecoin's mascot?", "A Shiba Inu dog",
+     ["A cat", "A panda", "A frog"]),
+    ("easy", "What is an NFT mostly used to represent?",
+     "Ownership of a unique digital item",
+     ["A bank loan", "A mining license", "A stock dividend"]),
+    # ----- more medium -----
+    ("medium", "What does 'staking' mean?",
+     "Locking up coins to help secure a network and earn rewards",
+     ["Selling coins at a fixed price", "Mining with a GPU", "Copying a wallet"]),
+    ("medium", "What is a seed phrase used for?", "Recovering a crypto wallet",
+     ["Sending faster transactions", "Mining blocks", "Minting NFTs"]),
+    ("medium", "What is the Ethereum Virtual Machine (EVM)?",
+     "The environment that runs smart contracts",
+     ["A hardware wallet", "A mining pool", "A stablecoin"]),
+    ("medium", "What is Bitcoin 'halving'?",
+     "A cut in the block reward roughly every four years",
+     ["Splitting Bitcoin into two coins", "Halving the number of miners",
+      "Cutting all fees in half forever"]),
+    ("medium", "What is a '51% attack'?",
+     "One party controlling most of a network's mining or validating power",
+     ["Losing 51% of your coins", "A fee equal to 51% of a transaction",
+      "Hacking 51 wallets at once"]),
+    ("medium", "Who published the original Ethereum whitepaper?", "Vitalik Buterin",
+     ["Satoshi Nakamoto", "Charles Hoskinson", "Brian Armstrong"]),
+    ("medium", "What is an 'airdrop' in crypto?",
+     "Free tokens sent to wallets, often as a reward or promotion",
+     ["A hardware wallet delivery", "A type of hack", "A sudden drop in price"]),
+    ("medium", "What is a 'rug pull'?",
+     "Developers abandoning a project and taking investors' money",
+     ["A sudden rise in price", "A wallet backup method", "A free NFT giveaway"]),
+    ("medium", "What is a crypto 'bridge' used for?",
+     "Moving tokens between different blockchains",
+     ["Connecting a wallet to Wi-Fi", "Mining two coins at once",
+      "Cashing out at a bank"]),
+    ("medium", "What does TVL measure in DeFi?", "Total Value Locked in a protocol",
+     ["Token Value Limit", "Transaction Volume Level", "Total Validator List"]),
+    ("medium", "Which of these is a Layer 2 network on Ethereum?", "Arbitrum",
+     ["Bitcoin Cash", "Litecoin", "Dogecoin"]),
+    ("medium", "What is the role of an 'oracle' in blockchain?",
+     "Feeding real-world data to smart contracts",
+     ["Mining new blocks", "Storing private keys", "Burning tokens"]),
+    # ----- more hard -----
+    ("hard", "Which hashing algorithm does Bitcoin's proof of work use?", "SHA-256",
+     ["Scrypt", "Ethash", "Blake3"]),
+    ("hard", "What is 'sharding' meant to do on a blockchain?",
+     "Split the network's work to increase capacity",
+     ["Encrypt wallet backups", "Merge two chains", "Burn unused tokens"]),
+    ("hard", "In Bitcoin, what is the 'mempool'?",
+     "A waiting area for unconfirmed transactions",
+     ["A place where miners store hardware", "A wallet backup file",
+      "A list of banned addresses"]),
+    ("hard", "What does the 'blockchain trilemma' describe?",
+     "Balancing decentralization, security and scalability",
+     ["Choosing between three wallets", "Mining, staking and trading costs",
+      "Privacy, speed and price of tokens"]),
+    ("hard", "What is a 'flash loan' in DeFi?",
+     "A loan borrowed and repaid within a single transaction",
+     ["A loan approved instantly by a bank", "A loan secured by an NFT",
+      "A loan that never charges interest"]),
+    ("hard", "Which 2024 Ethereum upgrade introduced blobs (EIP-4844)?", "Dencun",
+     ["London", "Shapella", "Berlin"]),
+    ("hard", "What does MEV stand for in Ethereum?", "Maximal Extractable Value",
+     ["Minimum Ethereum Value", "Multi-Exchange Volume", "Mined Ether Variance"]),
+    ("hard", "What does EIP stand for?", "Ethereum Improvement Proposal",
+     ["Ethereum Internal Protocol", "Enhanced Interchain Payment",
+      "Encrypted Identity Proof"]),
+    ("hard", "Which technique proves something is true without revealing the data?",
+     "Zero-knowledge proof",
+     ["Proof of work", "Merkle hashing", "Symmetric encryption"]),
+    ("hard", "What is the block height of Bitcoin's genesis block?", "0",
+     ["1", "21", "1,000"]),
+    ("hard", "What is the 'nonce' in Bitcoin mining?",
+     "A number miners change to find a valid block hash",
+     ["The block reward", "A wallet password", "The transaction fee"]),
+    ("hard", "1 ETH equals how many wei?", "10^18",
+     ["10^8", "10^12", "10^6"]),
 ]
 
 games = {}        # chat_id -> game
@@ -106,7 +228,7 @@ def fetch_opentdb(category_id, difficulty, amount):
     try:
         r = requests.get(
             "https://opentdb.com/api.php",
-            params={"amount": min(amount, 50), "category": category_id,
+            params={"amount": min(amount * 2, 50), "category": category_id,
                     "difficulty": difficulty, "type": "multiple",
                     "encode": "url3986"},
             timeout=15)
@@ -126,7 +248,11 @@ def fetch_opentdb(category_id, difficulty, amount):
         return []
 
 
-def generate_ai(api_key, topic, difficulty, amount):
+def generate_ai(api_key, topic, difficulty, amount, focus=None):
+    extra = ""
+    if focus:
+        areas = ", ".join(random.sample(focus, min(3, len(focus))))
+        extra = f" Spread the questions across these areas: {areas}."
     prompt = (
         f"Write {amount} multiple-choice quiz questions about {topic}. "
         f"Difficulty: {difficulty}. Each question has exactly 4 options and "
@@ -136,7 +262,9 @@ def generate_ai(api_key, topic, difficulty, amount):
         "explanation under 150 characters. Reply with ONLY a JSON array and "
         'nothing else, in this form: [{"q": "...", "options": ["a","b","c","d"], '
         '"answer": 0, "explanation": "..."}] where "answer" is the index of the '
-        "correct option.")
+        "correct option." + extra +
+        " Double-check that the wording is precise and that exactly one "
+        "option is correct.")
     try:
         r = requests.post(
             "https://api.groq.com/openai/v1/chat/completions",
@@ -168,32 +296,61 @@ def generate_ai(api_key, topic, difficulty, amount):
         return []
 
 
+def _load_seen():
+    try:
+        with open(SEEN_FILE, "r") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_seen(data):
+    try:
+        with open(SEEN_FILE, "w") as f:
+            json.dump(data, f)
+    except Exception as e:
+        print(f"quiz seen save error: {e}")
+
+
 def get_questions(cat_key, difficulty, n, api_key):
     cat = CATEGORIES[cat_key]
-    pool, seen = [], set()
+    focus = cat.get("focus")
+    pool, seen_now = [], set()
 
     def add(items):
         for q in items:
-            if q["q"].lower() not in seen:
-                seen.add(q["q"].lower())
+            if q["q"].lower() not in seen_now:
+                seen_now.add(q["q"].lower())
                 pool.append(q)
 
     if cat.get("ai_first") or cat["otdb"] is None:
-        add(generate_ai(api_key, cat["topic"], difficulty, n + 3))
+        add(generate_ai(api_key, cat["topic"], difficulty, n + 3, focus))
         if len(pool) < n and cat["otdb"]:
             add(fetch_opentdb(cat["otdb"], difficulty, n))
         if len(pool) < n:
-            add(generate_ai(api_key, cat["topic"], difficulty, n - len(pool) + 3))
+            add(generate_ai(api_key, cat["topic"], difficulty, n - len(pool) + 3, focus))
     else:
         add(fetch_opentdb(cat["otdb"], difficulty, n))
         if len(pool) < n:
-            add(generate_ai(api_key, cat["topic"], difficulty, n - len(pool) + 3))
+            add(generate_ai(api_key, cat["topic"], difficulty,
+                            n - len(pool) + 3, focus))
 
     if len(pool) < n and cat_key == "web3":
         bank = sorted(WEB3_BANK, key=lambda b: (b[0] != difficulty, random.random()))
         add([q for q in (_make(b[1], b[2], b[3]) for b in bank) if q])
 
-    return pool[:n]
+    # prefer questions this category has not shown recently
+    key = f"{cat_key}|{difficulty}"
+    with stats_lock:
+        old = set(_load_seen().get(key, []))
+    fresh = [q for q in pool if q["q"].lower() not in old]
+    stale = [q for q in pool if q["q"].lower() in old]
+    chosen = (fresh + stale)[:n]
+    with stats_lock:
+        seen = _load_seen()
+        seen[key] = (seen.get(key, []) + [q["q"].lower() for q in chosen])[-400:]
+        _save_seen(seen)
+    return chosen
 
 
 # ---------------------------------------------------------------
@@ -249,30 +406,30 @@ def build_scoreboard(game, finished=True):
     title = "🏁 <b>Quiz finished!</b>" if finished else "🛑 <b>Quiz stopped</b>"
     lines = [title, f"{cat} · {diff} · {asked} question{'s' if asked != 1 else ''}", ""]
 
+    # ranked by correct answers; speed only breaks ties
     players = sorted(game["players"].values(),
-                     key=lambda p: (-p["points"], -p["correct"]))
+                     key=lambda p: (-p["correct"], -p["points"]))
     if not players:
         lines.append("Nobody answered this round 😴")
         return "\n".join(lines)
 
     for i, p in enumerate(players):
         rank = MEDALS[i] if i < 3 else f"{i + 1}."
-        lines.append(f"{rank} <b>{_esc(p['name'])}</b> — {p['points']:,} pts "
-                     f"({p['correct']}/{asked} correct)")
+        lines.append(f"{rank} <b>{_esc(p['name'])}</b> — {p['correct']}/{asked} correct")
     top = players[0]
     lines += ["", f"👑 Winner: <b>{_esc(top['name'])}</b>"]
     return "\n".join(lines)
 
 
 def build_leaderboard(board, title):
-    rows = sorted(board.values(), key=lambda r: -r["points"])[:10]
+    rows = sorted(board.values(), key=lambda r: (-r["correct"], -r["points"]))[:10]
     if not rows:
         return f"{title}\n\nNo quiz scores yet. Start one with /quiz"
     lines = [title, ""]
     for i, r in enumerate(rows):
         rank = MEDALS[i] if i < 3 else f"{i + 1}."
         acc = round(100 * r["correct"] / r["answered"]) if r["answered"] else 0
-        lines.append(f"{rank} <b>{_esc(r['name'])}</b> — {r['points']:,} pts · "
+        lines.append(f"{rank} <b>{_esc(r['name'])}</b> — {r['correct']} correct · "
                      f"{r['games']} game{'s' if r['games'] != 1 else ''} · {acc}% accuracy")
     return "\n".join(lines)
 
@@ -409,11 +566,16 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
             game["questions"] = questions
             total = len(questions)
 
+            if HIDE_ANSWER_UNTIL_TIME_UP:
+                rules = ("The right answer is revealed when the timer ends, and "
+                         "your first answer is the one that counts.")
+            else:
+                rules = "Your first answer is the one that counts."
             bot.send_message(
                 chat_id,
                 f"🔥 <b>Get ready!</b>\n{cat} · {diff} · {total} questions\n"
-                f"⏱ You have {POLL_SECONDS} seconds for each question.\n"
-                "Faster correct answers earn more points.\n\nFirst question in 5 seconds…",
+                f"⏱ You have {POLL_SECONDS} seconds for each question. Anyone can vote.\n"
+                f"{rules} Ties are broken by speed.\n\nFirst question in 5 seconds…",
                 parse_mode="HTML")
             time.sleep(5)
 
@@ -443,10 +605,14 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
 
     def ask_question(game, i, q, total):
         chat_id = game["chat_id"]
+        if HIDE_ANSWER_UNTIL_TIME_UP:
+            style = {"type": "regular", "allows_multiple_answers": False}
+        else:
+            style = {"type": "quiz", "correct_option_id": q["answer"],
+                     "explanation": q["explanation"] or None}
         msg = bot.send_poll(
             chat_id, f"Q{i + 1}/{total} · {q['q']}"[:300], q["options"],
-            is_anonymous=False, type="quiz", correct_option_id=q["answer"],
-            explanation=q["explanation"] or None, open_period=POLL_SECONDS)
+            is_anonymous=False, open_period=POLL_SECONDS, **style)
         with game["lock"]:
             game["cur"] = i
             game["poll_id"] = msg.poll.id
@@ -462,17 +628,10 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
 
         if game["stop"]:
             return
-        answers = game["answers"][i]
-        right = sum(1 for ok in answers.values() if ok)
-        correct_text = _esc(q["options"][q["answer"]])
-        if not answers:
-            line = f"⏰ Time's up! Answer: <b>{correct_text}</b>"
-        else:
-            line = (f"✅ Answer: <b>{correct_text}</b> — {right} of {len(answers)} "
-                    "got it right")
-        if q["explanation"]:
-            line += f"\nℹ️ {_esc(q['explanation'])}"
-        bot.send_message(chat_id, line, parse_mode="HTML")
+        # The votes are already visible on the poll, so only the answer is posted.
+        bot.send_message(
+            chat_id, f"✅ Answer: <b>{_esc(q['options'][q['answer']])}</b>",
+            parse_mode="HTML")
 
     @bot.poll_answer_handler()
     def on_poll_answer(ans):
@@ -517,7 +676,6 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
                 bot.stop_poll(message.chat.id, game["msg_id"])
             except Exception:
                 pass
-        bot.reply_to(message, "🛑 Stopping the quiz…")
 
     @bot.message_handler(commands=["leaderboard", "lb"])
     def leaderboard_command(message):
