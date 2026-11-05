@@ -23,6 +23,7 @@ except Exception:
 import config
 from config import TELEGRAM_TOKEN, GROK_API_KEY
 from database import is_user_verified, mark_user_verified, init_db
+import llm
 
 try:
     import features
@@ -544,12 +545,6 @@ def remember_exchange(user_id, user_text, reply_text):
 
 def get_groq_response(user_id, user_message, chat_type="private",
                       display_name="dear", boss=False, spouse=False):
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {GROK_API_KEY}",
-        "Content-Type": "application/json",
-    }
-
     record = memory_db.setdefault(str(user_id), {"profile": {}, "messages": []})
     profile = record["profile"]
     name = profile.get("name", display_name)
@@ -601,28 +596,17 @@ def get_groq_response(user_id, user_message, chat_type="private",
         + history[-16:]
         + [{"role": "user", "content": user_message}])
 
-    try:
-        response = requests.post(
-            url, headers=headers, timeout=60,
-            json={
-                "model": "openai/gpt-oss-20b",
-                "messages": messages,
-                "temperature": 0.9,
-            })
-        if response.status_code == 200:
-            ai_reply = response.json()["choices"][0]["message"]["content"]
-            ai_reply, plain_reply = clean_ai_text(ai_reply)
-            if len(plain_reply) < 100 and REFUSAL_PATTERN.search(plain_reply):
-                plain_reply = ai_reply = random.choice(
-                    WIFE_FALLBACKS if spouse else REFUSAL_FALLBACKS)
-            history.append({"role": "user", "content": user_message})
-            history.append({"role": "assistant", "content": plain_reply})
-            record["messages"] = history[-30:]
-            save_memory()
-            return ai_reply
-        print(f"Groq error {response.status_code}: {response.text[:200]}")
-    except Exception as e:
-        print(f"Groq request error: {e}")
+    raw = llm.chat(messages, temperature=0.9, timeout=60)
+    if raw:
+        ai_reply, plain_reply = clean_ai_text(raw)
+        if len(plain_reply) < 100 and REFUSAL_PATTERN.search(plain_reply):
+            plain_reply = ai_reply = random.choice(
+                WIFE_FALLBACKS if spouse else REFUSAL_FALLBACKS)
+        history.append({"role": "user", "content": user_message})
+        history.append({"role": "assistant", "content": plain_reply})
+        record["messages"] = history[-30:]
+        save_memory()
+        return ai_reply
 
     return "Sorry, something went wrong. Say that again?"
 
@@ -966,7 +950,7 @@ def stats_command(message):
         bot.reply_to(
             message,
             f"Chats saved: {len(known_chats)}\nGroups: {len(groups_db)}\n"
-            f"People remembered: {len(memory_db)}")
+            f"People remembered: {len(memory_db)}\n{llm.status()}")
 
 
 # ---------------- GROUP MONITORING (owner only) ----------------
@@ -1350,35 +1334,15 @@ def handle_photo_vision(message):
         base64_image = base64.b64encode(downloaded_file).decode("utf-8")
         caption = message.caption or "What is going on in this picture? Keep it short."
 
-        url = "https://api.groq.com/openai/v1/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {GROK_API_KEY}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": "qwen/qwen3.8-27b",
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": caption},
-                    {"type": "image_url",
-                     "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}},
-                ],
-            }],
-        }
-
-        response = requests.post(url, headers=headers, json=payload, timeout=90)
-        data = response.json()
-
-        if response.status_code == 200:
-            ai_reply = data["choices"][0]["message"]["content"]
+        ai_reply = llm.vision(caption, base64_image)
+        if ai_reply:
             bot.edit_message_text(
                 ai_reply, chat_id=message.chat.id,
                 message_id=status_msg.message_id)
         else:
-            err = data.get("error", {}).get("message", "Vision API error")
             bot.edit_message_text(
-                f"⚠️ Sorry, I could not read that image: {err}",
+                "⚠️ Sorry, I could not read that image right now. "
+                "Try again in a minute.",
                 chat_id=message.chat.id, message_id=status_msg.message_id)
 
     except Exception as e:

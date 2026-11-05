@@ -10,6 +10,7 @@ import threading
 import urllib.parse
 import requests
 from telebot import types
+import llm
 
 POLL_SECONDS = 15        # time to answer each question (shows as a timer on the poll)
 PAUSE_BETWEEN = 3        # seconds between questions
@@ -266,17 +267,10 @@ def generate_ai(api_key, topic, difficulty, amount, focus=None):
         " Double-check that the wording is precise and that exactly one "
         "option is correct.")
     try:
-        r = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}",
-                     "Content-Type": "application/json"},
-            json={"model": "openai/gpt-oss-20b", "temperature": 0.7,
-                  "messages": [{"role": "user", "content": prompt}]},
-            timeout=90)
-        if r.status_code != 200:
-            print(f"Quiz AI error {r.status_code}: {r.text[:150]}")
+        text = llm.chat([{"role": "user", "content": prompt}],
+                        temperature=0.7, timeout=90)
+        if not text:
             return []
-        text = r.json()["choices"][0]["message"]["content"]
         start, end = text.find("["), text.rfind("]")
         items = json.loads(text[start:end + 1])
         out = []
