@@ -2,6 +2,7 @@
 
 Commands: /quiz  /stopquiz  /leaderboard  (/leaderboard global)
 """
+import re
 import json
 import time
 import html
@@ -393,6 +394,16 @@ def _esc(text):
     return html.escape(str(text), quote=False)
 
 
+def _tag(user_id, name):
+    """A clickable tag: tapping the name opens the person (and mentions them)."""
+    return f'<b><a href="tg://user?id={user_id}">{_esc(name)}</a></b>'
+
+
+def _plain(text):
+    """The same message without links, used if Telegram refuses the tags."""
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
+
+
 def build_scoreboard(game, finished=True):
     cat = CATEGORIES[game["cat"]]["label"]
     diff = DIFFICULTIES[game["diff"]][0]
@@ -401,29 +412,29 @@ def build_scoreboard(game, finished=True):
     lines = [title, f"{cat} · {diff} · {asked} question{'s' if asked != 1 else ''}", ""]
 
     # ranked by correct answers; speed only breaks ties
-    players = sorted(game["players"].values(),
-                     key=lambda p: (-p["correct"], -p["points"]))
+    players = sorted(game["players"].items(),
+                     key=lambda kv: (-kv[1]["correct"], -kv[1]["points"]))
     if not players:
         lines.append("Nobody answered this round 😴")
         return "\n".join(lines)
 
-    for i, p in enumerate(players):
+    for i, (uid, p) in enumerate(players):
         rank = MEDALS[i] if i < 3 else f"{i + 1}."
-        lines.append(f"{rank} <b>{_esc(p['name'])}</b> — {p['correct']}/{asked} correct")
-    top = players[0]
-    lines += ["", f"👑 Winner: <b>{_esc(top['name'])}</b>"]
+        lines.append(f"{rank} {_tag(uid, p['name'])} — {p['correct']}/{asked} correct")
+    top_id, top = players[0]
+    lines += ["", f"👑 Winner: {_tag(top_id, top['name'])}"]
     return "\n".join(lines)
 
 
 def build_leaderboard(board, title):
-    rows = sorted(board.values(), key=lambda r: (-r["correct"], -r["points"]))[:10]
+    rows = sorted(board.items(), key=lambda kv: (-kv[1]["correct"], -kv[1]["points"]))[:10]
     if not rows:
         return f"{title}\n\nNo quiz scores yet. Start one with /quiz"
     lines = [title, ""]
-    for i, r in enumerate(rows):
+    for i, (uid, r) in enumerate(rows):
         rank = MEDALS[i] if i < 3 else f"{i + 1}."
         acc = round(100 * r["correct"] / r["answered"]) if r["answered"] else 0
-        lines.append(f"{rank} <b>{_esc(r['name'])}</b> — {r['correct']} correct · "
+        lines.append(f"{rank} {_tag(uid, r['name'])} — {r['correct']} correct · "
                      f"{r['games']} game{'s' if r['games'] != 1 else ''} · {acc}% accuracy")
     return "\n".join(lines)
 
@@ -449,6 +460,13 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
             return status in ("creator", "administrator")
         except Exception:
             return False
+
+    def send_html(chat_id, text):
+        try:
+            bot.send_message(chat_id, text, parse_mode="HTML")
+        except Exception as e:
+            print(f"quiz tag send failed, using plain names: {e}")
+            bot.send_message(chat_id, _plain(text))
 
     def safe_edit(text, chat_id, message_id, markup=None):
         try:
@@ -581,8 +599,7 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
                     time.sleep(PAUSE_BETWEEN)
 
             finished = not game["stop"]
-            bot.send_message(chat_id, build_scoreboard(game, finished),
-                             parse_mode="HTML")
+            send_html(chat_id, build_scoreboard(game, finished))
             if game["players"]:
                 _record_stats(chat_id, game["players"])
         except Exception as e:
@@ -681,4 +698,4 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
             board = data["chats"].get(str(message.chat.id), {})
             text = build_leaderboard(board, "🏆 <b>Quiz Leaderboard</b>")
             text += "\n\nSee everyone with /leaderboard global" if board else ""
-        bot.send_message(message.chat.id, text, parse_mode="HTML")
+        send_html(message.chat.id, text)
