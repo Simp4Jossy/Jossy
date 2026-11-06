@@ -13,12 +13,8 @@ import requests
 from telebot import types
 import llm
 
-POLL_SECONDS = 15        # time to answer each question (shows as a timer on the poll)
-PAUSE_BETWEEN = 3        # seconds between questions
-# True : normal polls. Nobody sees the right answer until the timer ends (no lightbulb).
-# False: Telegram quiz polls. Each voter sees right/wrong straight away and gets the
-#        lightbulb explanation, but the answer is not hidden from them.
-HIDE_ANSWER_UNTIL_TIME_UP = True
+TIME_CHOICES = (15, 30, 45, 60)   # seconds per question the host can choose from
+PAUSE_BETWEEN = 3                 # seconds between questions
 STATS_FILE = "quiz_stats.json"
 SEEN_FILE = "quiz_seen.json"   # remembers recent questions so games do not repeat
 
@@ -53,6 +49,17 @@ CATEGORIES = {
                        "DeFi and stablecoins", "DAOs and governance",
                        "Layer 2 and scaling", "consensus mechanisms",
                        "famous crypto events", "tokenomics"]},
+    "music": {"label": "🎵 Music", "topic": "music (artists, songs, albums, genres, instruments)",
+              "otdb": 12,
+              "focus": ["hip hop and rap", "Afrobeats", "rock and pop legends",
+                        "classical music and composers", "famous albums and songs",
+                        "instruments", "music history", "Grammy winners"]},
+    "movies": {"label": "🎬 Movies", "topic": "movies (films, actors, directors, franchises)",
+               "otdb": 11,
+               "focus": ["classic films", "Marvel and superheroes",
+                         "Nollywood and African cinema", "animation",
+                         "directors and actors", "Oscar winners",
+                         "sci-fi and fantasy", "famous movie quotes"]},
 }
 DIFFICULTIES = {"easy": ("🟢 Easy", 1.0), "medium": ("🟡 Medium", 1.5),
                 "hard": ("🔴 Hard", 2.0)}
@@ -291,6 +298,33 @@ def generate_ai(api_key, topic, difficulty, amount, focus=None):
         return []
 
 
+def fill_explanations(questions):
+    """Give every question an explanation, so the 💡 always appears on the poll."""
+    missing = [q for q in questions if not q["explanation"]]
+    if not missing:
+        return
+    listing = "\n".join(
+        f"{i}. {q['q']} Correct answer: {q['options'][q['answer']]}"
+        for i, q in enumerate(missing, 1))
+    prompt = (
+        "For each numbered quiz question below, write ONE short, factual sentence "
+        "(under 150 characters) explaining why the correct answer is right. Do not "
+        "repeat the question and do not say 'the correct answer is'. Reply with ONLY "
+        f"a JSON array of {len(missing)} strings, in the same order.\n\n{listing}")
+    try:
+        text = llm.chat([{"role": "user", "content": prompt}],
+                        temperature=0.3, timeout=60)
+        items = json.loads(text[text.find("["):text.rfind("]") + 1])
+        for q, e in zip(missing, items):
+            if isinstance(e, str) and e.strip():
+                q["explanation"] = " ".join(e.split())[:190]
+    except Exception as e:
+        print(f"Explanation error: {e}")
+    for q in missing:                      # never leave a poll without its 💡
+        if not q["explanation"]:
+            q["explanation"] = f"The correct answer is {q['options'][q['answer']]}."[:190]
+
+
 def _load_seen():
     try:
         with open(SEEN_FILE, "r") as f:
@@ -439,6 +473,40 @@ def build_leaderboard(board, title):
     return "\n".join(lines)
 
 
+def _api_send_poll(token, chat_id, question, options, answer, explanation, secs):
+    """Timed quiz poll with the answer hidden until the timer ends (Bot API 9.6).
+
+    Falls back to older parameter names if Telegram rejects the newest ones.
+    """
+    base = {
+        "chat_id": chat_id, "question": question,
+        "options": [{"text": o} for o in options],
+        "type": "quiz", "is_anonymous": False, "open_period": secs,
+    }
+    if explanation:
+        base["explanation"] = explanation
+    attempts = [
+        {**base, "correct_option_ids": [answer], "hide_results_until_closes": True},
+        {**base, "correct_option_id": answer, "hide_results_until_closes": True},
+        {**base, "correct_option_id": answer},
+    ]
+    url = f"https://api.telegram.org/bot{token}/sendPoll"
+    last = "unknown error"
+    for payload in attempts:
+        for _ in range(2):
+            r = requests.post(url, json=payload, timeout=20)
+            data = r.json()
+            if data.get("ok"):
+                return data["result"]
+            last = data.get("description", "unknown error")
+            wait = (data.get("parameters") or {}).get("retry_after")
+            if wait and wait <= 15:
+                time.sleep(wait + 0.5)
+                continue
+            break
+    raise RuntimeError(f"sendPoll failed: {last}")
+
+
 # ---------------------------------------------------------------
 # Handlers
 # ---------------------------------------------------------------
@@ -497,6 +565,13 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
         m.add(types.InlineKeyboardButton("✖️ Cancel", callback_data="qz:x:0"))
         return m
 
+    def time_markup():
+        m = types.InlineKeyboardMarkup(row_width=4)
+        m.add(*[types.InlineKeyboardButton(f"⏱ {s}s", callback_data=f"qz:t:{s}")
+                for s in TIME_CHOICES])
+        m.add(types.InlineKeyboardButton("✖️ Cancel", callback_data="qz:x:0"))
+        return m
+
     @bot.message_handler(commands=["quiz"])
     def quiz_command(message):
         chat_id = message.chat.id
@@ -545,14 +620,20 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
                       "\n\nHow many questions?",
                       chat_id, call.message.message_id, count_markup())
         elif kind == "n" and value.isdigit() and int(value) in COUNTS and "diff" in setup:
+            setup["n"] = int(value)
+            safe_edit(f"{CATEGORIES[setup['cat']]['label']} · "
+                      f"{DIFFICULTIES[setup['diff']][0]} · {value} questions"
+                      "\n\nHow long for each question?",
+                      chat_id, call.message.message_id, time_markup())
+        elif kind == "t" and value.isdigit() and int(value) in TIME_CHOICES and "n" in setup:
             if chat_id in games:
                 bot.answer_callback_query(call.id, "A quiz is already running here.")
                 return
             setups.pop(key, None)
             game = {
                 "chat_id": chat_id, "host": setup["host"],
-                "cat": setup["cat"], "diff": setup["diff"], "n": int(value),
-                "mult": DIFFICULTIES[setup["diff"]][1],
+                "cat": setup["cat"], "diff": setup["diff"], "n": setup["n"],
+                "secs": int(value), "mult": DIFFICULTIES[setup["diff"]][1],
                 "questions": [], "cur": -1, "poll_id": None, "msg_id": None,
                 "sent_at": 0.0, "answers": {}, "players": {}, "stop": False,
                 "lock": threading.Lock(), "menu_id": call.message.message_id,
@@ -567,27 +648,28 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
         try:
             cat = CATEGORIES[game["cat"]]["label"]
             diff = DIFFICULTIES[game["diff"]][0]
-            safe_edit(f"🎯 <b>Preparing your quiz…</b>\n{cat} · {diff} · "
-                      f"{game['n']} questions", chat_id, game["menu_id"])
+            secs = game["secs"]
+            safe_edit(f"🎯 <b>Preparing your quiz…</b>\n"
+                      f"<blockquote>{cat} · {diff} · {game['n']} questions · "
+                      f"{secs}s each</blockquote>", chat_id, game["menu_id"])
 
             questions = get_questions(game["cat"], game["diff"], game["n"], api_key)
             if len(questions) < 5:
                 bot.send_message(chat_id, "⚠️ I could not get enough questions right "
                                           "now. Please try again in a minute.")
                 return
+            fill_explanations(questions)
             game["questions"] = questions
             total = len(questions)
 
-            if HIDE_ANSWER_UNTIL_TIME_UP:
-                rules = ("The right answer is revealed when the timer ends, and "
-                         "your first answer is the one that counts.")
-            else:
-                rules = "Your first answer is the one that counts."
             bot.send_message(
                 chat_id,
-                f"🔥 <b>Get ready!</b>\n{cat} · {diff} · {total} questions\n"
-                f"⏱ You have {POLL_SECONDS} seconds for each question. Anyone can vote.\n"
-                f"{rules} Ties are broken by speed.\n\nFirst question in 5 seconds…",
+                "🔥 <b>Quiz started!</b>\n"
+                f"<blockquote>{cat} · {diff} · {total} questions · {secs}s each</blockquote>\n"
+                "Anyone can vote. The right answer is revealed when the timer ends, "
+                "and your first answer is the one that counts. Ties are broken by speed. "
+                "Tap the 💡 on a question to see why the answer is right."
+                "\n\nFirst question in 5 seconds…",
                 parse_mode="HTML")
             time.sleep(5)
 
@@ -616,33 +698,25 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
 
     def ask_question(game, i, q, total):
         chat_id = game["chat_id"]
-        if HIDE_ANSWER_UNTIL_TIME_UP:
-            style = {"type": "regular", "allows_multiple_answers": False}
-        else:
-            style = {"type": "quiz", "correct_option_id": q["answer"],
-                     "explanation": q["explanation"] or None}
-        msg = bot.send_poll(
-            chat_id, f"Q{i + 1}/{total} · {q['q']}"[:300], q["options"],
-            is_anonymous=False, open_period=POLL_SECONDS, **style)
+        secs = game["secs"]
+        res = _api_send_poll(
+            bot.token, chat_id, f"Q{i + 1}/{total} · {q['q']}"[:300], q["options"],
+            q["answer"], q["explanation"], secs)
         with game["lock"]:
             game["cur"] = i
-            game["poll_id"] = msg.poll.id
-            game["msg_id"] = msg.message_id
+            game["poll_id"] = res["poll"]["id"]
+            game["msg_id"] = res["message_id"]
             game["sent_at"] = time.time()
             game["answers"][i] = {}
-        poll_index[msg.poll.id] = chat_id
+        poll_index[game["poll_id"]] = chat_id
 
-        deadline = game["sent_at"] + POLL_SECONDS + 1.5
+        deadline = game["sent_at"] + secs + 1.5
         while time.time() < deadline and not game["stop"]:
             time.sleep(0.4)
-        poll_index.pop(msg.poll.id, None)
+        poll_index.pop(game["poll_id"], None)
 
         if game["stop"]:
             return
-        # The votes are already visible on the poll, so only the answer is posted.
-        bot.send_message(
-            chat_id, f"✅ Answer: <b>{_esc(q['options'][q['answer']])}</b>",
-            parse_mode="HTML")
 
     @bot.poll_answer_handler()
     def on_poll_answer(ans):
@@ -660,8 +734,9 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
             correct = ans.option_ids[0] == game["questions"][i]["answer"]
             points = 0
             if correct:
-                left = max(0.0, POLL_SECONDS - (time.time() - game["sent_at"]))
-                points = int(round((100 + 100 * left / POLL_SECONDS) * game["mult"]))
+                secs = game["secs"]
+                left = max(0.0, secs - (time.time() - game["sent_at"]))
+                points = int(round((100 + 100 * left / secs) * game["mult"]))
             game["answers"][i][user.id] = correct
             p = game["players"].setdefault(
                 user.id, {"name": display_name(user), "points": 0,
