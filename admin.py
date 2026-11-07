@@ -1,260 +1,279 @@
-import time
+"""Group admin commands for Jay: /ban /unban /mute /unmute /promote + welcome message.
+
+Replies are short and friendly. Raw Telegram errors (like "Error code: 400") are
+written to the console only, never shown in the chat.
+"""
 import re
+import html
+import json
+import time
 import threading
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+from telebot import types
+
+try:
+    import config
+except Exception:
+    config = None
+
+OWNER_ID = getattr(config, "OWNER_ID", 0) if config else 0
+ADMIN_STATUSES = ("administrator", "creator")
+
 
 def register_admin_handlers(bot):
+    cache = {}
 
-    def is_admin(message):
+    def my_id():
+        if "me" not in cache:
+            cache["me"] = bot.get_me().id
+        return cache["me"]
+
+    def tag(user_id, name):
+        safe = html.escape(name or "this user", quote=False)
+        return f'<a href="tg://user?id={user_id}">{safe}</a>'
+
+    def say(message, text):
         try:
-            chat_member = bot.get_chat_member(message.chat.id, message.from_user.id)
-            return chat_member.status in ['creator', 'administrator']
+            bot.reply_to(message, text, parse_mode="HTML")
+        except Exception as e:
+            print(f"[admin] could not reply: {e}")
+
+    def lookup(chat_id, user_id):
+        """(display name, membership status) of someone in this chat."""
+        try:
+            member = bot.get_chat_member(chat_id, user_id)
+            name = " ".join(filter(None, [member.user.first_name, member.user.last_name]))
+            return (name or "this user"), member.status
+        except Exception:
+            return "this user", None
+
+    def allowed(message):
+        uid = message.from_user.id
+        if OWNER_ID and uid == OWNER_ID:
+            return True
+        try:
+            return bot.get_chat_member(message.chat.id, uid).status in ADMIN_STATUSES
         except Exception:
             return False
 
-    def extract_user(message):
-        if message.reply_to_message:
-            return message.reply_to_message.from_user.id
+    def explain(e, need):
+        """A short, friendly line for a failed action. Details go to the console."""
+        s = str(e).lower()
+        if "can't remove chat owner" in s or "owner" in s and "can't" in s:
+            return "⚠️ I can't do that to the group owner."
+        if "administrator of the chat" in s:
+            return "⚠️ That person is an admin, so I can't do that."
+        if ("chat_admin_required" in s or "not enough rights" in s
+                or "need administrator rights" in s or "rights" in s):
+            return f"⚠️ I need the “{need}” permission for that."
+        if ("user_not_participant" in s or "participant_id_invalid" in s
+                or "user not found" in s or "member not found" in s):
+            return "⚠️ I can't find that person in this group."
+        if "supergroup" in s:
+            return "⚠️ This only works in supergroups."
+        return "⚠️ I couldn't do that right now."
 
-        text = message.text.strip()
-        args = text.split()
-        
-        target = None
-        if len(args) > 1:
-            target = args[1]
+    def fail(message, e, need):
+        print(f"[admin] {message.text!r} failed: {e}")
+        say(message, explain(e, need))
 
-        if target:
-            if target.startswith('@'):
-                try:
-                    chat_user = bot.get_chat(target)
-                    return chat_user.id
-                except Exception:
-                    try:
-                        member = bot.get_chat_member(message.chat.id, target)
-                        return member.user.id
-                    except Exception:
-                        return None
-            elif target.isdigit():
-                return int(target)
-
-        if message.entities:
-            for entity in message.entities:
-                if entity.type == "text_mention":
-                    return entity.user.id
-
+    def lookup_username(username):
+        try:
+            with open("names.json", "r") as f:
+                data = json.load(f)
+        except Exception:
+            return None
+        want = username.lower()
+        for uid, entry in data.items():
+            for h in entry.get("history", []):
+                if (h.get("username") or "").lower() == want:
+                    return int(uid)
         return None
 
-    # --- BAN COMMAND ---
-    @bot.message_handler(commands=['ban'])
-    def ban_user(message):
-        if message.chat.type not in ['group', 'supergroup']:
-            bot.reply_to(message, "This command can only be used in group chats.")
-            return
-        if not is_admin(message):
-            bot.reply_to(message, "You need admin privileges to use this command.")
-            return
-
-        target_user_id = extract_user(message)
-        if not target_user_id:
-            bot.reply_to(message, "Please reply to the user's message, tag them, or type `/ban @username`.", parse_mode="Markdown")
-            return
-
-        try:
-            bot.ban_chat_member(message.chat.id, target_user_id)
-            bot.reply_to(message, "User has been banned successfully.")
-        except Exception as e:
-            bot.reply_to(message, f"Failed to ban user. Make sure I have admin permissions to ban members. ({e})")
-
-    # --- UNBAN COMMAND (Short & Clean) ---
-    @bot.message_handler(commands=['unban'])
-    def unban_user(message):
-        if message.chat.type not in ['group', 'supergroup']:
-            bot.reply_to(message, "This command can only be used in group chats.")
-            return
-        if not is_admin(message):
-            bot.reply_to(message, "You need admin privileges to use this command.")
-            return
-
-        target_user_id = extract_user(message)
-        if not target_user_id:
-            bot.reply_to(message, "Please reply to the user's message, tag them, or type `/unban @username`.", parse_mode="Markdown")
-            return
-
-        try:
-            bot.unban_chat_member(message.chat.id, target_user_id, only_if_banned=True)
-            bot.reply_to(message, "Unbanned successfully")
-        except Exception as e:
-            bot.reply_to(message, f"Failed to unban user: {e}")
-
-    # --- MUTE COMMAND ---
-    @bot.message_handler(commands=['mute'])
-    def mute_user(message):
-        if message.chat.type not in ['group', 'supergroup']:
-            bot.reply_to(message, "This command can only be used in group chats.")
-            return
-        if not is_admin(message):
-            bot.reply_to(message, "You need admin privileges to use this command.")
-            return
-
-        target_user_id = extract_user(message)
-        if not target_user_id:
-            bot.reply_to(message, "Please reply to their message, tag them, or type `/mute @username 2h`.", parse_mode="Markdown")
-            return
-
-        args = message.text.split()
-        duration_str = "1h"
-        for arg in args[1:]:
-            if re.match(r"^\d+[mhd]$", arg.lower()):
-                duration_str = arg.lower()
-                break
-
-        match = re.match(r"^(\d+)([mhd])$", duration_str)
-        val = int(match.group(1))
-        unit = match.group(2)
-        
-        seconds = val * 60 if unit == 'm' else val * 3600 if unit == 'h' else val * 86400
-        until_date = int(time.time()) + seconds
-
-        try:
-            bot.restrict_chat_member(
-                chat_id=message.chat.id,
-                user_id=target_user_id,
-                until_date=until_date,
-                can_send_messages=False
-            )
-            
-            try:
-                target_member = bot.get_chat_member(message.chat.id, target_user_id)
-                target_name = target_member.user.first_name
-            except Exception:
-                target_name = "User"
-
-            bot.reply_to(message, f"{target_name} has been muted for {val}{unit}.")
-
-            def auto_unmute_announce():
-                time.sleep(seconds)
+    def extract_user(message):
+        reply = message.reply_to_message
+        if reply is not None and reply.from_user is not None:
+            return reply.from_user.id
+        for entity in (message.entities or []):
+            if entity.type == "text_mention" and entity.user:
+                return entity.user.id
+        for arg in (message.text or "").split()[1:]:
+            bare = arg.lstrip("@")
+            if bare.isdigit() and len(bare) >= 6:
+                return int(bare)
+            if arg.startswith("@"):
+                uid = lookup_username(bare)
+                if uid:
+                    return uid
                 try:
-                    bot.send_message(
-                        message.chat.id,
-                        f"Notice: <a href='tg://user?id={target_user_id}'>{target_name}</a>, your mute duration has expired. You can now send messages.",
-                        parse_mode="HTML"
-                    )
+                    chat = bot.get_chat(arg)
+                    if chat.type == "private":
+                        return chat.id
                 except Exception:
                     pass
+        return None
 
-            threading.Thread(target=auto_unmute_announce, daemon=True).start()
+    def begin(message):
+        """Common checks. Returns the target's id, or None after replying."""
+        if message.chat.type not in ("group", "supergroup"):
+            bot.reply_to(message, "This command only works in groups.")
+            return None
+        if not allowed(message):
+            bot.reply_to(message, "Only group admins can use this command.")
+            return None
+        target = extract_user(message)
+        if not target:
+            bot.reply_to(message, "Reply to the person's message, or add their @username or ID.")
+            return None
+        if target == my_id():
+            bot.reply_to(message, "I can't do that to myself.")
+            return None
+        return target
 
-        except Exception as e:
-            bot.reply_to(message, f"Failed to mute user: {e}")
-
-    # --- UNMUTE COMMAND ---
-    @bot.message_handler(commands=['unmute'])
-    def unmute_user(message):
-        if message.chat.type not in ['group', 'supergroup']:
-            bot.reply_to(message, "This command can only be used in group chats.")
-            return
-        if not is_admin(message):
-            bot.reply_to(message, "You need admin privileges to use this command.")
-            return
-
-        target_user_id = extract_user(message)
-        if not target_user_id:
-            bot.reply_to(message, "Please reply to their message, tag them, or type `/unmute @username`.", parse_mode="Markdown")
-            return
-
+    def full_permissions():
         try:
+            return types.ChatPermissions(
+                can_send_messages=True, can_send_audios=True, can_send_documents=True,
+                can_send_photos=True, can_send_videos=True, can_send_video_notes=True,
+                can_send_voice_notes=True, can_send_polls=True,
+                can_send_other_messages=True, can_add_web_page_previews=True,
+                can_invite_users=True)
+        except TypeError:
+            return types.ChatPermissions(
+                can_send_messages=True, can_send_media_messages=True,
+                can_send_polls=True, can_send_other_messages=True,
+                can_add_web_page_previews=True, can_invite_users=True)
+
+    def restrict(chat_id, user_id, can_send, until=None):
+        perms = full_permissions() if can_send else types.ChatPermissions(can_send_messages=False)
+        try:
+            bot.restrict_chat_member(chat_id, user_id, permissions=perms, until_date=until)
+        except TypeError:   # older library versions
             bot.restrict_chat_member(
-                chat_id=message.chat.id,
-                user_id=target_user_id,
-                can_send_messages=True,
-                can_send_media_messages=True,
-                can_send_other_messages=True,
-                can_add_web_page_previews=True
-            )
+                chat_id, user_id, until_date=until, can_send_messages=can_send,
+                can_send_media_messages=can_send, can_send_other_messages=can_send,
+                can_add_web_page_previews=can_send)
 
-            try:
-                target_member = bot.get_chat_member(message.chat.id, target_user_id)
-                target_name = target_member.user.first_name
-            except Exception:
-                target_name = "User"
-
-            bot.send_message(
-                message.chat.id,
-                f"Restrictions lifted for <a href='tg://user?id={target_user_id}'>{target_name}</a>. You may speak in the chat again.",
-                parse_mode="HTML"
-            )
+    # ------------------------------------------------------------ ban / unban
+    @bot.message_handler(commands=["ban"])
+    def ban_user(message):
+        target = begin(message)
+        if not target:
+            return
+        name, status = lookup(message.chat.id, target)
+        who = tag(target, name)
+        if status in ADMIN_STATUSES:
+            say(message, f"{who} is an admin, so I can't ban them.")
+            return
+        if status == "kicked":
+            say(message, f"{who} is already banned.")
+            return
+        try:
+            bot.ban_chat_member(message.chat.id, target)
+            say(message, f"🚫 {who} has been banned.")
         except Exception as e:
-            bot.reply_to(message, f"Failed to unmute user: {e}")
+            fail(message, e, "Ban Users")
 
-    # --- WELCOME NEW MEMBERS WITH TAGS ---
-    @bot.message_handler(content_types=['new_chat_members'])
-    def wellcome_new_members(message):
-        if message.chat.type not in ['group', 'supergroup']:
+    @bot.message_handler(commands=["unban"])
+    def unban_user(message):
+        target = begin(message)
+        if not target:
+            return
+        name, _ = lookup(message.chat.id, target)
+        try:
+            bot.unban_chat_member(message.chat.id, target, only_if_banned=True)
+            say(message, f"✅ {tag(target, name)} can join again.")
+        except Exception as e:
+            fail(message, e, "Ban Users")
+
+    # ------------------------------------------------------------ mute / unmute
+    @bot.message_handler(commands=["mute"])
+    def mute_user(message):
+        target = begin(message)
+        if not target:
+            return
+        name, status = lookup(message.chat.id, target)
+        who = tag(target, name)
+        if status in ADMIN_STATUSES:
+            say(message, f"{who} is an admin, so I can't mute them.")
             return
 
-        for member in message.new_chat_members:
-            if member.id == bot.get_me().id:
-                continue
-
-            member_id = member.id
-            member_name = member.first_name
-            
-            welcome_text = (
-                f"Welcome to {message.chat.title}, "
-                f"<a href='tg://user?id={member_id}'>{member_name}</a>! "
-                "Glad to have you here. Enjoy your stay!"
-            )
-            
-            try:
-                bot.send_message(
-                    message.chat.id, 
-                    welcome_text, 
-                    parse_mode="HTML"
-                )
-            except Exception as e:
-                print(f"Welcome error: {e}")
-		
-    # --- PROMOTE COMMAND ---
-    @bot.message_handler(commands=['promote'])
-    def promote_user(message):
-        if message.chat.type not in ['group', 'supergroup']:
-            bot.reply_to(message, "This command can only be used in group chats.")
-            return
-        if not is_admin(message):
-            bot.reply_to(message, "You need admin privileges to use this command.")
-            return
-
-        target_user_id = extract_user(message)
-        if not target_user_id:
-            bot.reply_to(message, "Please reply to the user's message, tag them, or type `/promote @username`.", parse_mode="Markdown")
-            return
+        secs, label = 3600, "1 hour"
+        for arg in (message.text or "").split()[1:]:
+            m = re.fullmatch(r"(\d+)([mhd])", arg.lower())
+            if m:
+                n, unit = int(m.group(1)), m.group(2)
+                secs = max(60, n * {"m": 60, "h": 3600, "d": 86400}[unit])
+                word = {"m": "minute", "h": "hour", "d": "day"}[unit]
+                label = f"{n} {word}{'' if n == 1 else 's'}"
+                if secs == 60 and n * {"m": 60, "h": 3600, "d": 86400}[unit] < 60:
+                    label = "1 minute"
+                break
 
         try:
-            # Granting standard admin rights (modify as needed)
-            bot.promote_chat_member(
-                chat_id=message.chat.id,
-                user_id=target_user_id,
-                is_anonymous=False,
-                can_manage_chat=True,
-                can_delete_messages=True,
-                can_manage_video_chats=False,
-                can_restrict_members=True,
-                can_promote_members=False,
-                can_change_info=True,
-                can_invite_users=True
-            )
-            
-            try:
-                target_member = bot.get_chat_member(message.chat.id, target_user_id)
-                target_name = target_member.user.first_name
-            except Exception:
-                target_name = "User"
-
-            bot.send_message(
-                message.chat.id,
-                f"Congratulations to <a href='tg://user?id={target_user_id}'>{target_name}</a>! You have been promoted to administrator. 👑",
-                parse_mode="HTML"
-            )
+            restrict(message.chat.id, target, False, until=int(time.time()) + secs)
+            say(message, f"🔇 {who} has been muted for {label}.")
         except Exception as e:
-            bot.reply_to(message, f"Failed to promote user. Make sure I have admin permissions to add administrators. ({e})")
+            fail(message, e, "Ban Users")
+            return
 
+        if secs <= 7 * 86400:
+            def notice():
+                try:
+                    bot.send_message(message.chat.id, f"🔊 {who} can speak again.",
+                                     parse_mode="HTML")
+                except Exception:
+                    pass
+            timer = threading.Timer(secs, notice)
+            timer.daemon = True
+            timer.start()
+
+    @bot.message_handler(commands=["unmute"])
+    def unmute_user(message):
+        target = begin(message)
+        if not target:
+            return
+        name, _ = lookup(message.chat.id, target)
+        try:
+            restrict(message.chat.id, target, True)
+            say(message, f"🔊 {tag(target, name)} can speak again.")
+        except Exception as e:
+            fail(message, e, "Ban Users")
+
+    # ------------------------------------------------------------ promote
+    @bot.message_handler(commands=["promote"])
+    def promote_user(message):
+        target = begin(message)
+        if not target:
+            return
+        name, status = lookup(message.chat.id, target)
+        who = tag(target, name)
+        if status in ADMIN_STATUSES:       # includes people promoted by other bots
+            say(message, f"✅ {who} is already an admin.")
+            return
+        try:
+            bot.promote_chat_member(
+                message.chat.id, target,
+                is_anonymous=False, can_manage_chat=True, can_delete_messages=True,
+                can_manage_video_chats=False, can_restrict_members=True,
+                can_promote_members=False, can_change_info=True,
+                can_invite_users=True, can_pin_messages=True)
+            say(message, f"⬆️ {who} is now an admin.")
+        except Exception as e:
+            fail(message, e, "Add New Admins")
+
+    # ------------------------------------------------------------ welcome
+    @bot.message_handler(content_types=["new_chat_members"])
+    def welcome_new_members(message):
+        if message.chat.type not in ("group", "supergroup"):
+            return
+        for member in message.new_chat_members:
+            if member.id == my_id() or member.is_bot:
+                continue
+            title = html.escape(message.chat.title or "the group", quote=False)
+            text = (f"Welcome to {title}, {tag(member.id, member.first_name)}! "
+                    "Glad to have you here. Enjoy your stay!")
+            try:
+                bot.send_message(message.chat.id, text, parse_mode="HTML")
+            except Exception as e:
+                print(f"[admin] welcome error: {e}")

@@ -24,6 +24,7 @@ import config
 from config import TELEGRAM_TOKEN, GROK_API_KEY
 from database import is_user_verified, mark_user_verified, init_db
 import llm
+import media
 
 try:
     import features
@@ -868,7 +869,8 @@ def tag_all_members(message):
             f"📢 *TAG ALL ROLL CALL* 📢\n\n{custom_reason}\n\n_(Everyone assemble!)_",
             parse_mode="Markdown")
     except Exception as e:
-        bot.reply_to(message, f"Something went wrong: {e}")
+        print(f"tagall error: {e}")
+        bot.reply_to(message, "⚠️ I could not do that here. Make sure I am an admin.")
 
 
 # ---------------- BROADCAST (owner only) ----------------
@@ -950,7 +952,7 @@ def stats_command(message):
         bot.reply_to(
             message,
             f"Chats saved: {len(known_chats)}\nGroups: {len(groups_db)}\n"
-            f"People remembered: {len(memory_db)}\n{llm.status()}")
+            f"People remembered: {len(memory_db)}\n{llm.status()}\n{media.status()}")
 
 
 # ---------------- GROUP MONITORING (owner only) ----------------
@@ -1029,7 +1031,8 @@ def leave_group_command(message):
         save_groups()
         bot.reply_to(message, "Left the group.")
     except Exception as e:
-        bot.reply_to(message, f"Could not leave: {e}")
+        print(f"leavegroup error: {e}")
+        bot.reply_to(message, "Could not leave that group.")
 
 
 # ---------------- TIKTOK ----------------
@@ -1112,71 +1115,85 @@ MUSIC_MAX_SECONDS = 15 * 60
 music_slots = threading.Semaphore(2)   # at most 2 downloads at once
 
 
-def download_song(query, prefix):
-    target = query if re.match(r"https?://", query) else f"ytsearch1:{query}"
-    opts = {
-        "outtmpl": f"{prefix}.%(ext)s",
-        "format": "bestaudio[ext=m4a]/bestaudio/best",
-        "quiet": True,
-        "noplaylist": True,
-        "max_filesize": 49 * 1024 * 1024,
-        "socket_timeout": 30,
-        "match_filter": yt_dlp.utils.match_filter_func(
-            f"duration <= {MUSIC_MAX_SECONDS}"),
-    }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(target, download=True)
-    if info and info.get("entries"):
-        entries = [e for e in info["entries"] if e]
-        info = entries[0] if entries else None
-    files = [f for f in glob.glob(f"{prefix}.*")
-             if not f.endswith((".part", ".ytdl"))]
-    if not info or not files:
-        return None
-    return files[0], info
+_alerts = {}
 
 
-def send_song(message, query):
-    if yt_dlp is None:
-        bot.reply_to(message, "Music downloads are not installed on this server.")
+def alert_owner_once(text, key="media", every=3600):
+    """Tell the owner about a server problem, at most once an hour."""
+    now = time.time()
+    if not OWNER_ID or now - _alerts.get(key, 0) < every:
+        return
+    _alerts[key] = now
+    try:
+        bot.send_message(OWNER_ID, text)
+    except Exception:
+        pass
+
+
+def send_media(message, query, kind):
+    """kind is 'audio' (/play) or 'video' (/yt)."""
+    if not media.available():
+        bot.reply_to(message, "Downloads are not installed on this server.")
         return
     if not music_slots.acquire(blocking=False):
-        bot.reply_to(message, "I am busy with other songs right now. Try again in a minute.")
+        bot.reply_to(message, "I am busy with other downloads right now. "
+                              "Try again in a minute.")
         return
 
-    status = bot.reply_to(message, "🎧 Looking for your song...")
-    prefix = f"song_{message.message_id}"
+    status = bot.reply_to(
+        message, "🎧 Looking for your song..." if kind == "audio"
+        else "🎬 Getting your video...")
+    prefix = f"{kind}_{message.message_id}"
     try:
-        result = download_song(query, prefix)
-        if not result:
-            raise RuntimeError("no result")
-        path, info = result
-        with open(path, "rb") as audio:
-            bot.send_audio(
-                message.chat.id, audio,
-                title=(info.get("track") or info.get("title") or "")[:64],
-                performer=(info.get("artist") or info.get("uploader") or "")[:64],
-                duration=int(info.get("duration") or 0),
-                reply_to_message_id=message.message_id)
+        if kind == "audio":
+            path, info = media.download_audio(query, prefix)
+            with open(path, "rb") as audio:
+                bot.send_audio(
+                    message.chat.id, audio,
+                    title=(info.get("track") or info.get("title") or "")[:64],
+                    performer=(info.get("artist") or info.get("uploader") or "")[:64],
+                    duration=int(info.get("duration") or 0),
+                    reply_to_message_id=message.message_id)
+        else:
+            path, info = media.download_video(query, prefix)
+            with open(path, "rb") as video:
+                if path.lower().endswith(".mp4"):
+                    bot.send_video(
+                        message.chat.id, video,
+                        caption=(info.get("title") or "")[:200],
+                        duration=int(info.get("duration") or 0),
+                        supports_streaming=True,
+                        reply_to_message_id=message.message_id)
+                else:
+                    bot.send_document(
+                        message.chat.id, video,
+                        caption=(info.get("title") or "")[:200],
+                        reply_to_message_id=message.message_id)
         try:
             bot.delete_message(status.chat.id, status.message_id)
         except Exception:
             pass
-    except Exception as e:
-        print(f"Music error: {e}")
+    except media.MediaError as e:
+        print(f"Media error ({e.kind}): {e}")
+        if e.kind == "blocked":
+            alert_owner_once("🔒 YouTube is blocking downloads on the server. "
+                             "Upload a fresh cookies.txt next to bot.py to fix it.")
         try:
             bot.edit_message_text(
-                "⚠️ I could not get that song. It may be longer than 15 minutes, "
-                "blocked, or not found.",
+                f"⚠️ {e.user_message}",
+                chat_id=status.chat.id, message_id=status.message_id)
+        except Exception:
+            pass
+    except Exception as e:
+        print(f"Media error: {e}")
+        try:
+            bot.edit_message_text(
+                "⚠️ I could not get that one right now. Please try again.",
                 chat_id=status.chat.id, message_id=status.message_id)
         except Exception:
             pass
     finally:
-        for f in glob.glob(f"{prefix}.*"):
-            try:
-                os.remove(f)
-            except Exception:
-                pass
+        media.cleanup(prefix)
         music_slots.release()
 
 
@@ -1192,7 +1209,22 @@ def play_command(message):
         bot.reply_to(message, "Usage: /play song name, or /play youtube-link")
         return
     threading.Thread(
-        target=send_song, args=(message, query[:200]), daemon=True).start()
+        target=send_media, args=(message, query[:200], "audio"), daemon=True).start()
+
+
+@bot.message_handler(commands=["yt", "video"])
+def yt_command(message):
+    track_chat(message)
+    parts = message.text.split(maxsplit=1)
+    query = parts[1].strip() if len(parts) > 1 else ""
+    if not query and message.reply_to_message:
+        query = (message.reply_to_message.text
+                 or message.reply_to_message.caption or "").strip()
+    if not query:
+        bot.reply_to(message, "Usage: /yt video name, or /yt youtube-link")
+        return
+    threading.Thread(
+        target=send_media, args=(message, query[:200], "video"), daemon=True).start()
 
 
 # ---------------------------------------------------------------
@@ -1303,9 +1335,10 @@ def handle_voice(message):
                 chat_id=message.chat.id, message_id=status_msg.message_id)
 
     except Exception as e:
+        print(f"Voice note error: {e}")
         try:
             bot.edit_message_text(
-                f"⚠️ Error while handling the voice note: {e}",
+                "⚠️ Sorry, I could not process that voice note.",
                 chat_id=message.chat.id, message_id=status_msg.message_id)
         except Exception:
             pass
@@ -1346,9 +1379,10 @@ def handle_photo_vision(message):
                 chat_id=message.chat.id, message_id=status_msg.message_id)
 
     except Exception as e:
+        print(f"Image error: {e}")
         try:
             bot.edit_message_text(
-                f"⚠️ Image error: {e}",
+                "⚠️ Sorry, I could not process that image.",
                 chat_id=message.chat.id, message_id=status_msg.message_id)
         except Exception:
             pass
