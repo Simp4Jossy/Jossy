@@ -1,10 +1,17 @@
 """Downloads for /play (audio) and /yt (video), using yt-dlp.
 
-If YouTube blocks the server with "Sign in to confirm you're not a bot", put a
-cookies.txt file (exported from a throwaway Google account) next to bot.py.
-Technical details are printed to the console; people only see short messages.
+YouTube needs two things from the server in 2026:
+  1. a JavaScript runtime (deno, node, bun or quickjs) plus the yt-dlp-ejs scripts.
+     Without them YouTube only offers thumbnails, and yt-dlp says
+     "Requested format is not available".
+  2. sometimes a cookies.txt (from a throwaway Google account) if it shows
+     "Sign in to confirm you're not a bot".
+Technical details are printed to the console and sent to the owner. People only
+ever see short messages.
 """
 import os
+import re
+import sys
 import glob
 import shutil
 
@@ -17,9 +24,11 @@ COOKIES_FILE = "cookies.txt"
 MAX_UPLOAD_BYTES = 49 * 1024 * 1024      # Telegram bots can upload up to 50 MB
 MAX_AUDIO_SECONDS = 15 * 60
 MAX_VIDEO_SECONDS = 20 * 60
+TEST_VIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"   # the first YouTube video
 
 _MESSAGES = {
     "blocked": "YouTube is blocking downloads from this server right now. Please try again later.",
+    "formats": "I couldn't get a playable version of that right now. Please try again later.",
     "age": "That video is age-restricted, so I can't download it.",
     "private": "That video is private or members-only.",
     "unavailable": "That video is unavailable. It may have been removed or blocked in my region.",
@@ -31,25 +40,85 @@ _MESSAGES = {
 
 
 class MediaError(Exception):
-    """An error whose message is safe to show to people."""
+    """user_message is safe for the chat; detail is the real technical reason."""
 
-    def __init__(self, kind, message=None):
+    def __init__(self, kind, message=None, detail=""):
         self.kind = kind
         self.user_message = message or _MESSAGES.get(kind, _MESSAGES["generic"])
+        self.detail = _clean(detail)
         super().__init__(self.user_message)
+
+
+def _clean(text):
+    text = re.sub(r"\x1b\[[0-9;]*m", "", str(text or ""))      # colour codes
+    return " ".join(text.split())
 
 
 def available():
     return yt_dlp is not None
 
 
+# ---------------------------------------------------------------
+# JavaScript runtime (needed by YouTube)
+# ---------------------------------------------------------------
+_RUNTIMES = (("deno", ("deno",)), ("node", ("node", "nodejs")),
+             ("bun", ("bun",)), ("quickjs", ("qjs", "quickjs")))
+_runtime_cache = {}
+
+
+def find_js_runtime():
+    """Returns (name, path) of a JavaScript runtime, or None. Also looks in the
+    folders where pip puts programs, which are often not on PATH on hosting panels."""
+    if "rt" in _runtime_cache:
+        return _runtime_cache["rt"]
+    dirs = [os.path.dirname(sys.executable),
+            os.path.join(os.path.expanduser("~"), ".local", "bin")]
+    try:
+        import sysconfig
+        for scheme in (None, "posix_user"):
+            try:
+                dirs.append(sysconfig.get_path("scripts", scheme) if scheme
+                            else sysconfig.get_path("scripts"))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    search = os.pathsep.join([os.environ.get("PATH", "")] + [d for d in dirs if d])
+    found = None
+    for name, executables in _RUNTIMES:
+        for exe in executables:
+            path = shutil.which(exe, path=search)
+            if path:
+                found = (name, path)
+                break
+        if found:
+            break
+    if not found:
+        try:                                    # the PyPI "deno" package
+            import deno
+            path = deno.find_deno_bin()
+            if path and os.path.exists(path):
+                found = ("deno", path)
+        except Exception:
+            pass
+    _runtime_cache["rt"] = found
+    return found
+
+
 def status():
     """One line for the owner's /stats."""
-    return "YouTube cookies: " + ("found" if os.path.exists(COOKIES_FILE) else "not added")
+    rt = find_js_runtime()
+    return ("YouTube cookies: " + ("found" if os.path.exists(COOKIES_FILE) else "not added")
+            + " · JS runtime: " + (rt[0] if rt else "missing"))
 
 
+# ---------------------------------------------------------------
+# Errors
+# ---------------------------------------------------------------
 def classify(e):
     s = str(e).lower()
+    if "requested format is not available" in s or "only images are available" in s:
+        return "formats"
     if "confirm your age" in s or "age-restricted" in s or "age restricted" in s:
         return "age"
     if "not a bot" in s or "sign in to confirm" in s:
@@ -68,19 +137,26 @@ def classify(e):
 
 
 def _wrap(e):
-    return e if isinstance(e, MediaError) else MediaError(classify(e))
+    return e if isinstance(e, MediaError) else MediaError(classify(e), detail=str(e))
 
 
 def _require():
     if yt_dlp is None:
-        raise MediaError("generic", "Downloads are not installed on this server.")
+        raise MediaError("generic", "Downloads are not installed on this server.",
+                         detail="yt-dlp is not installed")
 
 
+# ---------------------------------------------------------------
+# yt-dlp plumbing
+# ---------------------------------------------------------------
 def _opts(ipv4=False, **extra):
     opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
             "socket_timeout": 30, "retries": 3}
     if os.path.exists(COOKIES_FILE):
         opts["cookiefile"] = COOKIES_FILE
+    rt = find_js_runtime()
+    if rt:
+        opts["js_runtimes"] = {rt[0]: {"path": rt[1]}}
     if ipv4:
         opts["source_address"] = "0.0.0.0"     # force IPv4, which is flagged less often
     opts.update(extra)
@@ -170,7 +246,7 @@ def download_audio(query, prefix):
     path = _find_file(prefix)
     if not path or os.path.getsize(path) > MAX_UPLOAD_BYTES:
         cleanup(prefix)
-        raise MediaError("big")
+        raise MediaError("big", detail="no file within the size limit was produced")
     return path, (full or info)
 
 
@@ -195,4 +271,41 @@ def download_video(query, prefix):
         if path and os.path.getsize(path) <= MAX_UPLOAD_BYTES:
             return path, (full or info)
         cleanup(prefix)                      # too big (or skipped): try a lower quality
-    raise MediaError("big")
+    raise MediaError("big", detail="every quality was over the size limit")
+
+
+# ---------------------------------------------------------------
+# /ytcheck: find out why downloads fail
+# ---------------------------------------------------------------
+def diagnose():
+    if yt_dlp is None:
+        return "🔎 YouTube check\nyt-dlp is not installed on this server."
+    version = getattr(getattr(yt_dlp, "version", None), "__version__", "unknown")
+    lines = ["🔎 YouTube check", f"yt-dlp version: {version}"]
+
+    rt = find_js_runtime()
+    lines.append(f"JavaScript runtime: {rt[0]} found" if rt
+                 else "JavaScript runtime: NONE found (YouTube needs one)")
+    try:
+        import yt_dlp_ejs  # noqa: F401
+        lines.append("Challenge solver (yt-dlp-ejs): installed")
+    except Exception:
+        lines.append("Challenge solver (yt-dlp-ejs): MISSING")
+    lines.append("Cookies: " + ("found" if os.path.exists(COOKIES_FILE) else "not added"))
+
+    try:
+        info = _probe(TEST_VIDEO)
+        playable = [f for f in info.get("formats", [])
+                    if f.get("ext") != "mhtml"
+                    and (f.get("vcodec") not in (None, "none")
+                         or f.get("acodec") not in (None, "none"))]
+        lines.append(f"Test video: {len(playable)} playable formats" if playable
+                     else "Test video: only thumbnails, no playable formats")
+        verdict = "✅ Downloads should work." if playable else (
+            "❌ YouTube is hiding the real formats. Fix the lines marked NONE or MISSING above.")
+    except MediaError as e:
+        lines.append(f"Test video: {e.kind} — {e.detail[:200] or e.user_message}")
+        verdict = ("❌ YouTube is blocking this server. Add a fresh cookies.txt."
+                   if e.kind == "blocked" else "❌ The test failed. See the line above.")
+    lines.append(verdict)
+    return "\n".join(lines)

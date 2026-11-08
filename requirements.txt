@@ -2,5 +2,6 @@ pyTelegramBotAPI
 requests
 edge-tts
 schedule
-yt-dlp[default]>=2026.3.17
+yt-dlp[default,deno]>=2026.3.17
 tzdata
+deno

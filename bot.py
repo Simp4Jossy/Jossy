@@ -1174,10 +1174,17 @@ def send_media(message, query, kind):
         except Exception:
             pass
     except media.MediaError as e:
-        print(f"Media error ({e.kind}): {e}")
-        if e.kind == "blocked":
-            alert_owner_once("🔒 YouTube is blocking downloads on the server. "
-                             "Upload a fresh cookies.txt next to bot.py to fix it.")
+        print(f"Media error ({e.kind}): {e.detail or e}")
+        hints = {
+            "blocked": "YouTube is blocking the server. Add a fresh cookies.txt next to bot.py.",
+            "formats": "YouTube returned no playable formats. The server probably has no "
+                       "JavaScript runtime (deno) or an old yt-dlp. Send /ytcheck in my private chat.",
+            "generic": "Unexpected download error. Send /ytcheck in my private chat.",
+        }
+        if e.kind in hints:
+            alert_owner_once(
+                f"⚙️ Download problem: {hints[e.kind]}\n\nDetails: {e.detail[:300]}",
+                key=f"media-{e.kind}", every=1800)
         try:
             bot.edit_message_text(
                 f"⚠️ {e.user_message}",
@@ -1186,6 +1193,7 @@ def send_media(message, query, kind):
             pass
     except Exception as e:
         print(f"Media error: {e}")
+        alert_owner_once(f"⚙️ Download crashed: {str(e)[:300]}", key="media-crash", every=1800)
         try:
             bot.edit_message_text(
                 "⚠️ I could not get that one right now. Please try again.",
@@ -1210,6 +1218,28 @@ def play_command(message):
         return
     threading.Thread(
         target=send_media, args=(message, query[:200], "audio"), daemon=True).start()
+
+
+@bot.message_handler(commands=["ytcheck"])
+def ytcheck_command(message):
+    """Owner only, in a private chat: shows why /play and /yt fail."""
+    if message.chat.type != "private" or not is_owner(message.from_user.id):
+        return
+    status = bot.reply_to(message, "🔎 Checking YouTube downloads…")
+
+    def work():
+        try:
+            text = media.diagnose()
+        except Exception as e:
+            print(f"ytcheck error: {e}")
+            text = "The check itself failed. Look at the console."
+        try:
+            bot.edit_message_text(text, chat_id=status.chat.id,
+                                  message_id=status.message_id)
+        except Exception:
+            bot.send_message(message.chat.id, text)
+
+    threading.Thread(target=work, daemon=True).start()
 
 
 @bot.message_handler(commands=["yt", "video"])
