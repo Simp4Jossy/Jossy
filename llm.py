@@ -15,6 +15,7 @@ except Exception:
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = "openai/gpt-oss-20b"
 GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
+GROQ_MATH_MODEL = "openai/gpt-oss-120b"       # bigger model for maths; falls back to the usual one
 
 COHERE_URL = "https://api.cohere.com/v2/chat"
 COHERE_MODELS = ["command-a-plus-05-2026", "command-a-03-2025"]   # tried in order
@@ -137,6 +138,16 @@ def _run(messages, temperature, timeout, groq_model, cohere_models):
 def chat(messages, temperature=0.9, timeout=60):
     """Return the AI's reply text, or None if every provider failed."""
     return _run(messages, temperature, timeout, GROQ_MODEL, COHERE_MODELS)
+
+
+def chat_math(messages, timeout=75):
+    """Like chat(), but tries the bigger Groq model first and thinks less 'creatively'."""
+    if not _groq_paused():
+        text = _try_groq(messages, 0.2, timeout, GROQ_MATH_MODEL)
+        if text:
+            _state["last"] = "Groq"
+            return text
+    return _run(messages, 0.2, timeout, GROQ_MODEL, COHERE_MODELS)
 
 
 def vision(prompt, base64_jpeg, timeout=90):
