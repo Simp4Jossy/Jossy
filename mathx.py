@@ -138,11 +138,11 @@ _NAMES_OK = {"sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh"
 
 
 def _preprocess(s):
-    s = s.strip().rstrip("?=.! ").strip().lower()
-    s = re.sub(r"\bmultiplied\s+by\b|\btimes\b", "*", s)          # 7 times 8
-    s = re.sub(r"\bdivided\s+by\b", "/", s)                          # 100 divided by 8
-    s = re.sub(r"\bplus\b", "+", s)
-    s = re.sub(r"\bminus\b", "-", s)
+    s = s.strip().lower()
+    s = re.sub(r"(\d+)\s*!(?!=)", r"factorial(\1)", s)         # 4! -> factorial(4)
+    if re.search(r"[)\w]!", s):                                # (3+2)! or x! : not supported
+        raise ValueError("unsupported factorial")
+    s = s.rstrip("?=.! ").strip()
     for a, b in (("×", "*"), ("÷", "/"), ("−", "-"), ("–", "-"), ("π", "pi"),
                  ("√", "sqrt"), ("^", "**")):
         s = s.replace(a, b)
@@ -244,8 +244,6 @@ def _prime_factors(n):
 def _phrases(rest, low):
     m = re.fullmatch(r"(\d[\d,]*(?:\.\d+)?)\s*(?:%|percent|per\s*cent)\s+of\s+(.+)", low)
     if m:
-        if re.search(r"[+\-*/×÷]|\b(?:plus|minus|times|divided|multiplied)\b", m.group(2)):
-            return None                        # unclear what the % applies to: let the AI decide
         pct, base = _num(m.group(1)), _num(m.group(2))
         return f"{m.group(1)}% of {m.group(2)} = {fmt(pct / 100 * base)}"
     m = (re.fullmatch(r"(.+?)\s+(?:is|as)\s+what\s+percent(?:age)?\s+of\s+(.+)", low)
@@ -458,31 +456,24 @@ def quick_answer(text):
     t = " ".join((text or "").split())
     if not t or len(t) > 220:
         return None
-    tl = t.lower().strip()
-    if tl.strip(" ?.") in ("24/7", "9/11"):
-        return None
-    fm = re.fullmatch(r"(?:what\s*(?:'s|is|s)\s+)?(\d{1,4})\s*!", tl)     # 7!
-    if fm:
-        return f"{fm.group(1)}! = {fmt(_call('factorial', [Fraction(int(fm.group(1)))]))}"
     stripped = re.sub(r"^\W*(?:jay\W+)?(?:(?:please|pls|abeg)\W+)?(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?)?(?:what\s*(?:'s|is|s)\s+)?", "", t, flags=re.I)
     sym = _symbolic(stripped)
     if sym:
         return sym
 
-    rest = _FILLER.sub("", t, count=1).strip().rstrip("?.! ")
+    rest = _FILLER.sub("", t, count=1).strip().rstrip("?. ")
+    rest = re.sub(r"(?<!\d)!+\s*$", "", rest).strip()          # keep the ! in 10!
     if not rest or re.fullmatch(r"\d+(?:\.\d+)?", rest):
         return None
     if re.fullmatch(r"\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}", rest) or re.fullmatch(r"\d+(?:-\d+){2,}", rest):
         return None                                  # a date or a phone number
     low = rest.lower()
-    if re.fullmatch(r"[\d.,]+\s*%", rest):
-        return None                                  # just "100%"
     try:
         phrase = _phrases(rest, low)
         if phrase:
             return phrase
         value = calc(rest)
-        if not re.search(r"[-+*/^x×÷%(]|plus|minus|times|divided|multiplied|sqrt|sin|cos|tan|log|ln|exp|factorial|pi", low):
+        if not re.search(r"[-+*/^x×÷%(]|sqrt|sin|cos|tan|log|ln|exp|factorial|pi", low):
             return None
         shown = re.sub(r"\s+", " ", rest)
         return f"{shown} = {fmt(value)}"
@@ -505,10 +496,6 @@ _GENERIC = re.compile(r"\b(how many|how much|total|each|per|altogether)\b", re.I
 def looks_like_math(text):
     t = text or ""
     if re.search(r"\b(solve|derivative|integral|integrate|simplify|factori[sz]e|quadratic|simultaneous)\b", t, re.I):
-        return True
-    if re.search(r"\d\s*%\s+(?:of|off)\b", t, re.I):
-        return True
-    if re.search(r"\d\s*(?:[+*×÷^]|\b(?:plus|minus|times|divided\s+by|multiplied\s+by)\b)\s*\d", t, re.I):
         return True
     numbers = len(re.findall(r"\d+(?:\.\d+)?", t))
     if numbers >= 1 and _MATH_WORDS.search(t):

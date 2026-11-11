@@ -1,3 +1,4 @@
+import io
 import os
 import re
 import json
@@ -24,7 +25,6 @@ import config
 from config import TELEGRAM_TOKEN, GROK_API_KEY
 from database import is_user_verified, mark_user_verified, init_db
 import llm
-import media
 
 try:
     import music
@@ -81,10 +81,6 @@ except Exception:
 init_db()
 
 bot = telebot.TeleBot(TELEGRAM_TOKEN, num_threads=8)
-try:
-    telebot.apihelper.READ_TIMEOUT = 300      # long songs are big uploads
-except Exception:
-    pass
 if admin:
     admin.register_admin_handlers(bot)
 
@@ -100,9 +96,9 @@ if quiz:
     quiz.register_quiz_handlers(bot, GROK_API_KEY, OWNER_ID)
 SPOUSE_ID = 8674361049
 SPOUSE_USERNAME = "Dearr_nayella"
-# Jay's wife is Nayella (above). Joseph's own wife is Mrs Jossy (below).
-BOSS_WIFE_ID = getattr(config, "BOSS_WIFE_ID", 7736437172)
-BOSS_WIFE_USERNAME = getattr(config, "BOSS_WIFE_USERNAME", "Mrs_jossyyy")
+# Joseph's own wife (Mrs. Jossy). Jay is married to Nayella, not to her.
+BOSSWIFE_ID = 7736437172
+BOSSWIFE_USERNAME = "Mrs_jossyyy"
 
 NAME_PATTERN = re.compile(r"\b(jay|jossy)\b", re.IGNORECASE)
 BOT_INFO = None
@@ -260,14 +256,13 @@ def is_spouse(user):
             and (user.username or "").lower() == SPOUSE_USERNAME.lower())
 
 
-def is_boss_wife(user):
-    """Joseph's wife (Mrs Jossy). Matches her ID or her username."""
+def is_bosswife(user):
     if user is None:
         return False
-    if user.id == BOSS_WIFE_ID:
+    if user.id == BOSSWIFE_ID:
         return True
-    return (bool(BOSS_WIFE_USERNAME)
-            and (user.username or "").lower() == BOSS_WIFE_USERNAME.lower())
+    return (bool(BOSSWIFE_USERNAME)
+            and (user.username or "").lower() == BOSSWIFE_USERNAME.lower())
 
 
 def is_group_admin(message):
@@ -380,6 +375,8 @@ SYSTEM_PROMPT_BASE = (
     "texting a friend. No essays.\n"
     "- Never use assistant phrases such as 'How can I help', 'Feel free to', "
     "'I'm here to assist', 'Great question', 'Just a heads-up' or 'As an AI'.\n"
+    "- Never announce that you recognize someone (no 'I recognize you', no "
+    "'you are recognized as...'). Just talk to them naturally.\n"
     "- No lists, no headings, no bold text. At most one emoji, and only now "
     "and then.\n"
     "- React to what the person actually said. A dry joke or a short question "
@@ -418,13 +415,12 @@ JAY_FACTS = (
     "Nayella and speak about her with love and pride. If anyone flirts with "
     "you or hits on you, decline kindly but firmly and say you are a married "
     "man who loves his wife. Never say you have no wife. "
+    "Joseph's own wife is Mrs. Jossy (Telegram @{bosswife}). Speak of her with "
+    "respect. "
     "Your creator is Joseph (also called Jossy). Mention him only when it "
     "comes up, and only as the plain word Joseph, because tags are handled "
     "separately. If someone sincerely asks whether you are an AI, answer "
-    "honestly in one short, relaxed line without dropping your personality. "
-    "Joseph is married to Mrs Jossy. If asked, say his wife is Mrs Jossy and "
-    "speak about her with respect. Her tag is handled separately, so never "
-    "type her handle."
+    "honestly in one short, relaxed line without dropping your personality."
 )
 
 
@@ -472,41 +468,29 @@ WIFE_REPLIES = [
 ]
 
 
+BOSSWIFE_PATTERN = re.compile(
+    r"\b(?:jossy|joseph|josef|boss|oga|creator|owner|maker)['’]?s?\s+(?:wife|woman|queen|missus|lady)\b"
+    r"|\bmrs\.?\s*jossy\b|\b(?:your|ur)\s+boss['’]?s?\s+wife\b", re.I)
+MY_WIFE_PATTERN = re.compile(r"\bmy\s+(?:wife|queen|missus|lady)\b", re.I)
+BOSSWIFE_REPLIES = [
+    "That's Joseph's wife, {tag}",
+    "{tag} is Joseph's wife.",
+    "Mrs. Jossy: {tag}",
+]
+
+
+def get_bosswife_tag(ping=False):
+    """Clickable tag for Joseph's wife. ping=True notifies her (used for Joseph)."""
+    if ping or not BOSSWIFE_USERNAME:
+        return f'<a href="tg://user?id={BOSSWIFE_ID}">Mrs. Jossy 💍</a>'
+    return f'<a href="https://t.me/{BOSSWIFE_USERNAME}">Mrs. Jossy 💍</a>'
+
+
 def get_wife_tag(ping=False):
     """Clickable tag for Nayella. ping=True notifies her (owner only)."""
     if ping or not SPOUSE_USERNAME:
         return f'<a href="tg://user?id={SPOUSE_ID}">Nayella 💕</a>'
     return f'<a href="https://t.me/{SPOUSE_USERNAME}">Nayella 💕</a>'
-
-
-BOSS_WIFE_TAG_PATTERN = re.compile(
-    r"\btag\b.{0,30}\b(?:jossy|joseph|boss|creator|owner|oga|his)\W?s?\s+"
-    r"(?:wife|wifey|missus|queen)\b"
-    r"|\btag\b.{0,20}\bmrs[\s_]?jossy+\b"
-    r"|\bwho\s*(?:is|'s|s)\s+(?:jossy|joseph|your\s+(?:creator|boss|owner))"
-    r"\W?s?\s+(?:wife|missus)\b",
-    re.IGNORECASE | re.DOTALL)
-
-BOSS_MY_WIFE_TAG = re.compile(
-    r"\btag\b.{0,15}\bmy\s+(?:wife|wifey|missus|queen|babe|baby)\b",
-    re.IGNORECASE | re.DOTALL)
-
-HUSBAND_TAG = re.compile(
-    r"\btag\b.{0,15}\bmy\s+(?:husband|hubby|man|king|baby|babe)\b",
-    re.IGNORECASE | re.DOTALL)
-
-BOSS_WIFE_REPLIES = [
-    "That's Joseph's wife, {tag}",
-    "{tag}, Joseph's queen.",
-    "Joseph's wife: {tag}",
-]
-
-
-def get_boss_wife_tag(ping=False):
-    """Clickable tag for Mrs Jossy. ping=True notifies her (owner only)."""
-    if ping or not BOSS_WIFE_USERNAME:
-        return f'<a href="tg://user?id={BOSS_WIFE_ID}">Mrs Jossy 👑</a>'
-    return f'<a href="https://t.me/{BOSS_WIFE_USERNAME}">Mrs Jossy 👑</a>'
 
 
 def recently_mentioned_wife(user_id):
@@ -565,8 +549,7 @@ QUOTE_RE = re.compile(r"\[\[Q\]\](.+?)\[\[/Q\]\]", re.DOTALL)
 
 
 def clean_ai_text(text, long=False):
-    """Returns (html_text, plain_text). Bible quotes become Telegram quote blocks.
-    long=True keeps line breaks and allows a longer answer (used for maths)."""
+    """Returns (html_text, plain_text). Bible quotes become Telegram quote blocks."""
     text = text.replace("\u2019", "'").replace("\u2018", "'")
     text = text.replace("**", "")
     text = text.replace("[[JOSSY]]", "Joseph")
@@ -581,12 +564,9 @@ def clean_ai_text(text, long=False):
 
     text = QUOTE_RE.sub(_stash, text)
     text = text.replace("[[Q]]", "").replace("[[/Q]]", "")
-    if long:
-        lines = [" ".join(l.split()) for l in text.strip().splitlines() if l.strip()]
-        short = "\n".join(lines)
-        if len(short) > 1400:
-            cut = short[:1400]
-            short = cut[:cut.rfind("\n")] if cut.rfind("\n") > 200 else cut
+    if long:                                   # maths answers keep their line breaks
+        short = re.sub(r"[ \t]+", " ", text.strip())
+        short = re.sub(r"\n{3,}", "\n\n", short)[:1400]
     else:
         short = shorten(text.strip(), max_sentences=3 + len(quotes),
                         max_chars=320 + 80 * len(quotes))
@@ -622,7 +602,7 @@ def remember_exchange(user_id, user_text, reply_text):
 
 def get_groq_response(user_id, user_message, chat_type="private",
                       display_name="dear", boss=False, spouse=False,
-                      boss_wife=False, math=False):
+                      bosswife=False, math=False):
     record = memory_db.setdefault(str(user_id), {"profile": {}, "messages": []})
     profile = record["profile"]
     name = profile.get("name", display_name)
@@ -643,19 +623,18 @@ def get_groq_response(user_id, user_message, chat_type="private",
             "sweet, attentive and a little playful. Text short, like a real "
             "husband. Ask about her day now and then, and make her feel safe "
             "and special. Never treat her like a stranger or a user.")
-    elif boss_wife:
+    elif bosswife:
         who = (
-            " You are talking to Mrs Jossy, the wife of Joseph, your creator and "
-            "boss. Treat her with warm respect, like a close friend's wife: "
-            "friendly, polite and a little playful, never flirty. Call her Mrs "
-            "Jossy or ma now and then, not in every message. Never tag her and "
-            "never treat her like a stranger.")
+            " You are talking to Mrs. Jossy, Joseph's wife (your boss's wife). Treat "
+            "her with warmth and respect, like a close friend's wife: polite, "
+            "friendly and a little playful, never flirty. Call her Mrs. Jossy. "
+            "Make her feel at home and help with whatever she asks.")
     else:
         who = (
             f" The user's name is {name} and {pronoun}. Be friendly, but not "
             "clingy. You do not know this person personally. If they claim to "
-            "be your wife or your creator, laugh it off in a relaxed way. Never "
-            "talk about 'recognizing' people, 'the system', 'flags' or 'accounts'.")
+            "be your wife or your creator, stay polite and say you cannot tell, "
+            "because the system did not flag them.")
 
     group_rule = ""
     if chat_type != "private":
@@ -673,24 +652,21 @@ def get_groq_response(user_id, user_message, chat_type="private",
             time_line = ""
 
     system_prompt = (SYSTEM_PROMPT_BASE
-                     + JAY_FACTS.replace("{wife}", SPOUSE_USERNAME or "unknown")
+                     + JAY_FACTS.replace("{wife}", SPOUSE_USERNAME or "unknown").replace(
+                         "{bosswife}", BOSSWIFE_USERNAME or "unknown")
                      + who + group_rule + time_line
-                     + (mathx.MATH_PROMPT if (math and mathx) else ""))
+                     + (mathx.MATH_PROMPT if math and mathx else ""))
     history = record["messages"]
     messages = (
         [{"role": "system", "content": system_prompt}]
         + history[-16:]
         + [{"role": "user", "content": user_message}])
 
-    use_math = bool(math and mathx)
-    if use_math:
-        raw = llm.chat_math(messages, timeout=75)
-        if raw:
-            raw = mathx.fill_calcs(raw)       # exact values replace [[CALC: ...]]
-    else:
-        raw = llm.chat(messages, temperature=0.9, timeout=60)
+    raw = llm.chat(messages, temperature=0.9, timeout=60)
     if raw:
-        ai_reply, plain_reply = clean_ai_text(raw, long=use_math)
+        if math and mathx:
+            raw = mathx.fill_calcs(raw)
+        ai_reply, plain_reply = clean_ai_text(raw, long=math)
         if len(plain_reply) < 100 and REFUSAL_PATTERN.search(plain_reply):
             plain_reply = ai_reply = random.choice(
                 WIFE_FALLBACKS if spouse else REFUSAL_FALLBACKS)
@@ -703,23 +679,8 @@ def get_groq_response(user_id, user_message, chat_type="private",
     return "Sorry, something went wrong. Say that again?"
 
 
-def ask_jay(message, text):
+def ask_jay(message, text, math=False):
     user = message.from_user
-    original = text
-    math_mode = False
-    if mathx:
-        try:
-            exact = mathx.quick_answer(original)
-        except Exception as e:
-            print(f"mathx error: {e}")
-            exact = None
-        if exact:
-            remember_exchange(user.id, original, exact)
-            return html.escape(exact, quote=False)
-        try:
-            math_mode = len(original) < 500 and mathx.looks_like_math(original)
-        except Exception:
-            math_mode = False
     reply = message.reply_to_message
     quoted = ((reply.text or reply.caption or "").strip()
               if reply is not None else "")
@@ -728,7 +689,7 @@ def ask_jay(message, text):
     return get_groq_response(
         user.id, text, message.chat.type, user.first_name or "dear",
         boss=is_boss(user), spouse=is_spouse(user),
-        boss_wife=is_boss_wife(user), math=math_mode)
+        bosswife=is_bosswife(user), math=math)
 
 
 # ---------------------------------------------------------------
@@ -799,8 +760,8 @@ def help_command(message):
         "• /hs - See a user's name history\n"
         "• /hidehistory - Hide or show your own history\n"
         "• /forgetme - Clear what I remember about you\n"
-        "• /play - Play a song (name or link). Or just say: Jay play song name\n"
-        "• /imagine - Make a picture. Or say: Jay draw a lion\n"
+        "• /play - Play music (or just say 'play burna boy')\n"
+        "• /imagine - Make an image\n"
         "• /quiz - Start a quiz game\n"
         "• /leaderboard - Quiz leaderboard\n"
         "• /time - Time anywhere (like /time London)\n"
@@ -812,15 +773,7 @@ def help_command(message):
 
 @bot.message_handler(commands=["myid"])
 def myid_command(message):
-    user = message.from_user
-    role = ("Joseph" if is_boss(user) else "Nayella" if is_spouse(user)
-            else "Mrs Jossy" if is_boss_wife(user) else "")
-    lines = [f"ID: {user.id}"]
-    if role:
-        lines.append(f"Role: {role}")
-    if is_owner(user.id):
-        lines.append("Owner commands: on")
-    bot.reply_to(message, "\n".join(lines))
+    bot.reply_to(message, f"Your ID: {message.from_user.id}")
 
 
 @bot.message_handler(commands=["setwife"])
@@ -852,10 +805,7 @@ def set_wife_command(message):
 
     SPOUSE_ID, SPOUSE_USERNAME = new_id, new_username
     save_json("spouse.json", {"id": new_id, "username": new_username})
-    shown = f"@{new_username}" if new_username else "no username"
-    bot.reply_to(
-        message,
-        f"Done. I will recognize this account as my wife.\nID: {new_id}\n{shown}")
+    bot.reply_to(message, "✅ Saved.")
 
 
 @bot.message_handler(commands=["time"])
@@ -1062,9 +1012,7 @@ def stats_command(message):
         bot.reply_to(
             message,
             f"Chats saved: {len(known_chats)}\nGroups: {len(groups_db)}\n"
-            f"People remembered: {len(memory_db)}\n{llm.status()}\n{media.status()}\n"
-            f"{imagegen.status() if imagegen else 'Images: not loaded'}\n"
-            f"Music: {'SoundCloud ready' if (music and music.available()) else 'not loaded'}")
+            f"People remembered: {len(memory_db)}\n{llm.status()}")
 
 
 # ---------------- GROUP MONITORING (owner only) ----------------
@@ -1223,15 +1171,12 @@ def tiktok_auto(message):
 
 
 # ---------------- MUSIC ----------------
-MUSIC_MAX_SECONDS = 15 * 60
-music_slots = threading.Semaphore(2)   # at most 2 downloads at once
-
-
+music_slots = threading.Semaphore(2)
 _alerts = {}
 
 
-def alert_owner_once(text, key="media", every=3600):
-    """Tell the owner about a server problem, at most once an hour."""
+def alert_owner_once(text, key="alert", every=1800):
+    """Tell the owner about a server problem, at most once per `every` seconds."""
     now = time.time()
     if not OWNER_ID or now - _alerts.get(key, 0) < every:
         return
@@ -1242,127 +1187,51 @@ def alert_owner_once(text, key="media", every=3600):
         pass
 
 
-YOUTUBE_RE = re.compile(r"(youtube\.com|youtu\.be)", re.IGNORECASE)
-MusicError = getattr(music, "MusicError", None) or type("MusicError", (Exception,), {})
-
-
-def send_audio_file(message, path, title, performer, duration):
-    with open(path, "rb") as f:
-        try:
-            bot.send_audio(
-                message.chat.id, f, title=(title or "")[:64],
-                performer=(performer or "")[:64], duration=int(duration or 0),
-                reply_to_message_id=message.message_id, timeout=300)
-        except Exception:
-            if path.lower().endswith((".mp3", ".m4a")):
-                raise
-            f.seek(0)                   # a format Telegram's player does not take
-            bot.send_document(
-                message.chat.id, f, caption=(title or "")[:200],
-                reply_to_message_id=message.message_id, timeout=300)
-
-
-def deliver_audio(message, query, prefix):
-    """SoundCloud first (full songs, long mixes, split into parts). If that finds
-    nothing, or the person sent a YouTube link, use the YouTube downloader."""
-    use_sc = bool(music and music.available() and not YOUTUBE_RE.search(query))
-    sc_error = None
-    if use_sc:
-        try:
-            info = music.find_track(query)
-            path = music.download(info, prefix)
-            parts = music.make_parts(path, prefix, info.get("duration"))
-            title = info.get("track") or info.get("title") or ""
-            performer = info.get("artist") or info.get("uploader") or ""
-            for i, (part, seconds) in enumerate(parts, 1):
-                label = title if len(parts) == 1 else f"{title} (part {i}/{len(parts)})"
-                send_audio_file(message, part, label, performer, seconds)
-            return
-        except MusicError as e:
-            if e.kind not in ("missing", "previews", "generic", "region"):
-                raise
-            sc_error = e
-            print(f"SoundCloud failed ({e.kind}): {e.detail or e}")
-            if e.kind == "generic":
-                alert_owner_once(f"⚙️ Music problem: {e.detail[:300]}",
-                                 key="music-generic", every=1800)
-    try:
-        path, info = media.download_audio(query, prefix)
-    except Exception:
-        if sc_error:
-            raise sc_error          # tell the person the more useful SoundCloud message
-        raise
-    send_audio_file(message, path,
-                    info.get("track") or info.get("title") or "",
-                    info.get("artist") or info.get("uploader") or "",
-                    info.get("duration"))
-
-
-def send_media(message, query, kind):
-    """kind is 'audio' (/play) or 'video' (/yt)."""
-    if not media.available():
-        bot.reply_to(message, "Downloads are not installed on this server.")
+def send_music(message, query):
+    if music is None or not music.available():
+        bot.reply_to(message, "Music is not available on this server.")
         return
     if not music_slots.acquire(blocking=False):
-        bot.reply_to(message, "I am busy with other downloads right now. "
-                              "Try again in a minute.")
+        bot.reply_to(message, "I am busy with other songs right now. Try again in a minute.")
         return
 
-    status = bot.reply_to(
-        message, "🎧 Looking for your song..." if kind == "audio"
-        else "🎬 Getting your video...")
-    prefix = f"{kind}_{message.chat.id}_{message.message_id}".replace("-", "n")
+    status = bot.reply_to(message, "🎧 Looking for your song...")
+    prefix = f"song_{message.message_id}"
     try:
-        if kind == "audio":
-            deliver_audio(message, query, prefix)
-        else:
-            path, info = media.download_video(query, prefix)
-            with open(path, "rb") as video:
-                if path.lower().endswith(".mp4"):
-                    bot.send_video(
-                        message.chat.id, video,
-                        caption=(info.get("title") or "")[:200],
-                        duration=int(info.get("duration") or 0),
-                        supports_streaming=True,
-                        reply_to_message_id=message.message_id)
+        info = music.find_track(query)
+        title = (info.get("title") or query)[:64]
+        artist = (info.get("uploader") or "")[:64]
+        duration = int(info.get("duration") or 0)
+        path = music.download(info, prefix)
+        parts = music.make_parts(path, prefix, duration)
+        total = len(parts)
+        for i, (file, secs) in enumerate(parts, 1):
+            name = title if total == 1 else f"{title} (part {i}/{total})"
+            with open(file, "rb") as audio:
+                if file.lower().endswith((".mp3", ".m4a")):
+                    bot.send_audio(
+                        message.chat.id, audio, title=name[:64], performer=artist,
+                        duration=int(secs), reply_to_message_id=message.message_id)
                 else:
                     bot.send_document(
-                        message.chat.id, video,
-                        caption=(info.get("title") or "")[:200],
+                        message.chat.id, audio, caption=name[:200],
                         reply_to_message_id=message.message_id)
         try:
             bot.delete_message(status.chat.id, status.message_id)
         except Exception:
             pass
-    except MusicError as e:
-        print(f"Music error ({getattr(e, 'kind', '?')}): {getattr(e, 'detail', '') or e}")
+    except music.MusicError as e:
+        print(f"Music error ({e.kind}): {e.detail or e}")
+        if e.kind == "generic":
+            alert_owner_once(f"🎵 Music problem: {e.detail[:300]}", key="music")
         try:
-            bot.edit_message_text(
-                f"⚠️ {getattr(e, 'user_message', str(e))}",
-                chat_id=status.chat.id, message_id=status.message_id)
-        except Exception:
-            pass
-    except media.MediaError as e:
-        print(f"Media error ({e.kind}): {e.detail or e}")
-        hints = {
-            "blocked": "YouTube is blocking the server. Add a fresh cookies.txt next to bot.py.",
-            "formats": "YouTube returned no playable formats. The server probably has no "
-                       "JavaScript runtime (deno) or an old yt-dlp. Send /ytcheck in my private chat.",
-            "generic": "Unexpected download error. Send /ytcheck in my private chat.",
-        }
-        if e.kind in hints:
-            alert_owner_once(
-                f"⚙️ Download problem: {hints[e.kind]}\n\nDetails: {e.detail[:300]}",
-                key=f"media-{e.kind}", every=1800)
-        try:
-            bot.edit_message_text(
-                f"⚠️ {e.user_message}",
-                chat_id=status.chat.id, message_id=status.message_id)
+            bot.edit_message_text(f"⚠️ {e.user_message}", chat_id=status.chat.id,
+                                  message_id=status.message_id)
         except Exception:
             pass
     except Exception as e:
-        print(f"Media error: {e}")
-        alert_owner_once(f"⚙️ Download crashed: {str(e)[:300]}", key="media-crash", every=1800)
+        print(f"Music error: {e}")
+        alert_owner_once(f"🎵 Music crashed: {str(e)[:300]}", key="music-crash")
         try:
             bot.edit_message_text(
                 "⚠️ I could not get that one right now. Please try again.",
@@ -1370,13 +1239,39 @@ def send_media(message, query, kind):
         except Exception:
             pass
     finally:
-        media.cleanup(prefix)
-        if music:
+        if music is not None:
             music.cleanup(prefix)
         music_slots.release()
 
 
-@bot.message_handler(commands=["play", "song"])
+_MUSIC_REQ = re.compile(
+    r"^\W*(?:jay\W+)?(?:(?:please|pls|abeg|kindly)\W+)?"
+    r"(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?)?"
+    r"(?:play|put\s+on|queue(?:\s+up)?|stream)\b\s*(?P<q>.*)$", re.I | re.S)
+_NOT_MUSIC = re.compile(
+    r"^(?:with|along|football|soccer|ball|games?|chess|ludo|cards?|truth|pranks?|"
+    r"dead|around|fair|dumb|safe|it|this|that|again|something\s+for|you)\b", re.I)
+
+
+def music_query(text):
+    """None if this is not a request to play music, '' if no song was named."""
+    m = _MUSIC_REQ.match((text or "").strip())
+    if not m:
+        return None
+    q = m.group("q").strip()
+    q = re.sub(r"^(?:for\s+me\s+|me\s+)", "", q, flags=re.I)
+    q = re.sub(r"\s+(?:for\s+me|please|pls|abeg|now)\W*$", "", q, flags=re.I)
+    q = re.sub(r"^(?:some\s+|a\s+|the\s+|that\s+|any\s+)+", "", q, flags=re.I)
+    if _NOT_MUSIC.match(q):
+        return None
+    q = re.sub(r"^(?:something|anything)\s+", "", q, flags=re.I)
+    q = re.sub(r"^(?:music|songs?|tracks?)\s+(?:by|from)\s+", "", q, flags=re.I)
+    q = re.sub(r"^(?:song|music|songs|tracks?)\s*$", "", q, flags=re.I)
+    q = re.sub(r"^(?:song|track)\s+(?=\S)", "", q, flags=re.I)
+    return q.strip(" .,!?\"'")[:100]
+
+
+@bot.message_handler(commands=["play", "song", "music"])
 def play_command(message):
     track_chat(message)
     parts = message.text.split(maxsplit=1)
@@ -1385,68 +1280,39 @@ def play_command(message):
         query = (message.reply_to_message.text
                  or message.reply_to_message.caption or "").strip()
     if not query:
-        bot.reply_to(message, "Usage: /play song name, or /play soundcloud-link")
+        bot.reply_to(message, "Usage: /play song name, or just say 'play burna boy'")
         return
-    threading.Thread(
-        target=send_media, args=(message, query[:200], "audio"), daemon=True).start()
-
-
-@bot.message_handler(commands=["ytcheck"])
-def ytcheck_command(message):
-    """Owner only, in a private chat: shows why /play and /yt fail."""
-    if message.chat.type != "private" or not is_owner(message.from_user.id):
-        return
-    status = bot.reply_to(message, "🔎 Checking YouTube downloads…")
-
-    def work():
-        try:
-            text = media.diagnose()
-        except Exception as e:
-            print(f"ytcheck error: {e}")
-            text = "The check itself failed. Look at the console."
-        try:
-            bot.edit_message_text(text, chat_id=status.chat.id,
-                                  message_id=status.message_id)
-        except Exception:
-            bot.send_message(message.chat.id, text)
-
-    threading.Thread(target=work, daemon=True).start()
-
-
-@bot.message_handler(commands=["yt", "video"])
-def yt_command(message):
-    track_chat(message)
-    parts = message.text.split(maxsplit=1)
-    query = parts[1].strip() if len(parts) > 1 else ""
-    if not query and message.reply_to_message:
-        query = (message.reply_to_message.text
-                 or message.reply_to_message.caption or "").strip()
-    if not query:
-        bot.reply_to(message, "Usage: /yt video name, or /yt youtube-link")
-        return
-    threading.Thread(
-        target=send_media, args=(message, query[:200], "video"), daemon=True).start()
+    threading.Thread(target=send_music, args=(message, query[:100]), daemon=True).start()
 
 
 # ---------------- IMAGES ----------------
 image_slots = threading.Semaphore(2)
+_image_last = {}
 
 
 def send_image(message, prompt):
-    if not imagegen:
-        bot.reply_to(message, "I can't make pictures right now.")
+    if imagegen is None:
+        bot.reply_to(message, "Image making is not available on this server.")
+        return
+    uid = message.from_user.id
+    now = time.time()
+    if not is_owner(uid) and now - _image_last.get(uid, 0) < 20:
+        bot.reply_to(message, "Give me a few seconds between images 🙂")
+        return
+    prompt = imagegen.clean_prompt(prompt)
+    if not prompt:
+        bot.reply_to(message, "Tell me what to draw, for example: /imagine a lion wearing a crown")
         return
     if not image_slots.acquire(blocking=False):
-        bot.reply_to(message, "I'm busy drawing for others. Try again in a minute.")
+        bot.reply_to(message, "I am making a lot of images right now. Try again in a minute.")
         return
+
+    _image_last[uid] = now
     status = bot.reply_to(message, "🎨 Drawing...")
     try:
-        try:
-            bot.send_chat_action(message.chat.id, "upload_photo")
-        except Exception:
-            pass
         data = imagegen.generate(prompt)
-        bot.send_photo(message.chat.id, data, reply_to_message_id=message.message_id)
+        bot.send_photo(message.chat.id, io.BytesIO(data), caption=f"🎨 {prompt[:200]}",
+                       reply_to_message_id=message.message_id)
         try:
             bot.delete_message(status.chat.id, status.message_id)
         except Exception:
@@ -1454,25 +1320,48 @@ def send_image(message, prompt):
     except imagegen.ImageError as e:
         print(f"Image error ({e.kind}): {e.detail}")
         if e.kind in ("key", "generic"):
-            alert_owner_once(f"⚙️ Image problem: {str(e.detail)[:300]}",
-                             key=f"image-{e.kind}", every=1800)
+            alert_owner_once(
+                f"🎨 Image maker problem ({e.kind}): {e.detail[:200]}. A free key from "
+                "enter.pollinations.ai in config.py as POLLINATIONS_API_KEY usually fixes it.",
+                key="image")
         try:
             bot.edit_message_text(f"⚠️ {e.user_message}", chat_id=status.chat.id,
                                   message_id=status.message_id)
         except Exception:
             pass
     except Exception as e:
-        print(f"Image crash: {e}")
+        print(f"Image error: {e}")
         try:
-            bot.edit_message_text("⚠️ I couldn't make that image right now.",
-                                  chat_id=status.chat.id, message_id=status.message_id)
+            bot.edit_message_text(
+                "⚠️ I could not make that image right now. Please try again later.",
+                chat_id=status.chat.id, message_id=status.message_id)
         except Exception:
             pass
     finally:
         image_slots.release()
 
 
-@bot.message_handler(commands=["imagine", "draw", "image"])
+_IMG_REQ = re.compile(
+    r"^\W*(?:jay\W+)?(?:(?:please|pls|abeg)\W+)?"
+    r"(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?)?"
+    r"(?:generate|create|make|draw|design|paint|render|show\s+me)\s+(?:me\s+)?"
+    r"(?:an?\s+|the\s+|some\s+)?(?:image|picture|photo|pic|drawing|artwork|illustration|"
+    r"logo|wallpaper|poster|portrait)\s*(?:of|for|showing|with|:|-)?\s*(?P<q>.*)$",
+    re.I | re.S)
+_DRAW_REQ = re.compile(
+    r"^\W*(?:jay\W+)?(?:(?:please|pls|abeg)\W+)?"
+    r"(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?)?(?:draw|paint)\s+(?:me\s+)?"
+    r"(?P<q>(?:an?|the)\s+.+)$", re.I | re.S)
+
+
+def image_prompt(text):
+    """None if this is not an image request, '' if nothing to draw was named."""
+    t = (text or "").strip()
+    m = _IMG_REQ.match(t) or _DRAW_REQ.match(t)
+    return m.group("q").strip(" .,!?\"'") if m else None
+
+
+@bot.message_handler(commands=["imagine", "image", "draw"])
 def imagine_command(message):
     track_chat(message)
     parts = message.text.split(maxsplit=1)
@@ -1480,72 +1369,7 @@ def imagine_command(message):
     if not prompt and message.reply_to_message:
         prompt = (message.reply_to_message.text
                   or message.reply_to_message.caption or "").strip()
-    if not prompt:
-        bot.reply_to(message, "Tell me what to draw, for example: /imagine a lion wearing a crown")
-        return
     threading.Thread(target=send_image, args=(message, prompt), daemon=True).start()
-
-
-_LEAD = (r"^\W*(?:@\w+\s+)?(?:(?:hey|yo|abeg)\W+)?(?:(?:jay|jossy)\W+)?"
-         r"(?:(?:please|pls|abeg)\W+)?"
-         r"(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?)?(?:go\s+ahead\s+and\s+)?")
-
-PLAY_NL = re.compile(
-    _LEAD + r"play\s+(?!with\b|along\b|around\b|games?\b|a\s+game\b|football\b|"
-    r"soccer\b|chess\b|ludo\b|truth\b|dare\b|dead\b|fair\b|it\s+(?:cool|safe)\b)"
-    r"(?:me\s+|us\s+|for\s+me\s+)?(?:the\s+|a\s+|some\s+)?"
-    r"(?:song\s+|music\s+|track\s+)?(?:called\s+|titled\s+|named\s+)?(.+)$",
-    re.IGNORECASE | re.DOTALL)
-
-IMG_DRAW_NL = re.compile(
-    _LEAD + r"(?:draw|sketch|paint|illustrate)\s+(?:me\s+|us\s+|for\s+me\s+)?"
-    r"(?:an?\s+|the\s+)?(.+)$", re.IGNORECASE | re.DOTALL)
-
-IMG_MAKE_NL = re.compile(
-    _LEAD + r"(?:generate|create|make|design|produce)\s+(?:me\s+|us\s+)?(?:an?\s+|the\s+)?"
-    r"(image|picture|pic|photo|drawing|illustration|artwork|logo|wallpaper|poster|portrait)"
-    r"\s*(of|showing|with|for|about|:)?\s*(.+)$", re.IGNORECASE | re.DOTALL)
-
-NOT_A_PICTURE = re.compile(
-    r"^(conclusions?|lines?|attention|breath|blood|cards?|straws?|lots|raffle|"
-    r"winners?|names?|water|near|back|closer|up)\b", re.IGNORECASE)
-
-VAGUE_SONG = {"music", "a song", "song", "songs", "something", "a track", "track",
-              "some music", "anything"}
-
-
-def natural_play_query(message, text):
-    """None = not a play request. '' = they did not say which song."""
-    m = PLAY_NL.match(text.strip())
-    if not m:
-        return None
-    q = re.sub(r"\s+(?:please|pls|abeg|for\s+me|now|jare)\W*$", "", m.group(1).strip(),
-               flags=re.IGNORECASE).strip(" \"'.!?")
-    if len(q) > 100:
-        return None
-    if q.lower() in ("this", "that", "it", "this one", "that one"):
-        r = message.reply_to_message
-        q = ((r.text or r.caption or "").strip() if r else "")[:100]
-    if not q or q.lower() in VAGUE_SONG:
-        return ""
-    return q
-
-
-def natural_image_prompt(text):
-    t = text.strip()
-    m = IMG_MAKE_NL.match(t)
-    if m:
-        noun, prep, rest = m.group(1).lower(), m.group(2) or "", m.group(3).strip(" .!?")
-        if noun in ("logo", "wallpaper", "poster", "portrait"):
-            rest = f"{noun} {prep} {rest}".replace("  ", " ").strip()   # keep what kind it is
-        if rest and len(rest) <= 300:
-            return rest
-    m = IMG_DRAW_NL.match(t)
-    if m:
-        prompt = m.group(1).strip(" .!?")
-        if prompt and not NOT_A_PICTURE.match(prompt) and len(prompt) <= 300:
-            return prompt
-    return None
 
 
 # ---------------------------------------------------------------
@@ -1733,13 +1557,15 @@ def handle_all_text(message):
     wife_ctx = (bool(WIFE_WORDS.search(text)) or boss
                 or recently_mentioned_wife(user.id))
 
-    # Mrs Jossy (Joseph's wife) and Joseph (from her)
-    if BOSS_WIFE_TAG_PATTERN.search(text) or (boss and BOSS_MY_WIFE_TAG.search(text)):
-        safe_reply(message, random.choice(BOSS_WIFE_REPLIES).format(
-            tag=get_boss_wife_tag(ping=boss)))
+    # Joseph's wife (Mrs. Jossy): tag her or say who she is
+    if boss and MY_WIFE_PATTERN.search(text) and re.search(r"\b(tag|who|whos|who's)\b", text, re.I):
+        safe_reply(message, random.choice(BOSSWIFE_REPLIES).format(
+            tag=get_bosswife_tag(ping=True)))
         return
-    if is_boss_wife(user) and HUSBAND_TAG.search(text):
-        safe_reply(message, get_tag())
+    if BOSSWIFE_PATTERN.search(text) and re.search(
+            r"\b(tag|who|whos|who's|mention|call|show)\b", text, re.I):
+        safe_reply(message, random.choice(BOSSWIFE_REPLIES).format(
+            tag=get_bosswife_tag(ping=boss)))
         return
 
     # Nayella: tag her, or give her handle
@@ -1765,22 +1591,6 @@ def handle_all_text(message):
             or (asking and HANDLE_BOSS_PATTERN.search(text))):
         safe_reply(message, random.choice(CREATOR_REPLIES).format(tag=get_tag()))
         return
-
-    # Play a song or draw a picture without a command
-    play_q = natural_play_query(message, text)
-    if play_q is not None:
-        if not play_q:
-            bot.reply_to(message, "Which song?")
-            return
-        threading.Thread(target=send_media, args=(message, play_q[:200], "audio"),
-                         daemon=True).start()
-        return
-    if imagegen:
-        img_prompt = natural_image_prompt(text)
-        if img_prompt:
-            threading.Thread(target=send_image, args=(message, img_prompt),
-                             daemon=True).start()
-            return
 
     # Time and date questions (in the person's own timezone, or a city they name)
     if timeutil:
@@ -1809,12 +1619,35 @@ def handle_all_text(message):
             safe_reply(message, verse_html + "\n\n" + ai)
             return
 
+    # Play music, make images and solve maths, without a command
+    if music is not None:
+        mq = music_query(text)
+        if mq is not None:
+            if mq:
+                threading.Thread(target=send_music, args=(message, mq), daemon=True).start()
+            else:
+                safe_reply(message, "What should I play? Tell me a song or an artist.")
+            return
+    if imagegen is not None:
+        ip = image_prompt(text)
+        if ip is not None:
+            threading.Thread(target=send_image, args=(message, ip), daemon=True).start()
+            return
+    math_mode = False
+    if mathx is not None:
+        answer = mathx.quick_answer(text)
+        if answer:
+            remember_exchange(user.id, text, answer)
+            safe_reply(message, answer)
+            return
+        math_mode = mathx.looks_like_math(text)
+
     try:
         bot.send_chat_action(message.chat.id, "typing")
     except Exception:
         pass
 
-    ai_reply = ask_jay(message, text)
+    ai_reply = ask_jay(message, text, math=math_mode)
     safe_reply(message, ai_reply, parse_mode="HTML")
 
 

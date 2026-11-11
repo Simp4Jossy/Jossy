@@ -23,6 +23,7 @@ PREVIEW_SECONDS = 35                    # SoundCloud previews are about 30 s
 FULL_SONG_SECONDS = 90                  # prefer results at least this long
 MAX_PART_BYTES = 45 * 1024 * 1024       # each part sent to Telegram (limit is 50 MB)
 MAX_PARTS = 4
+MIN_SEGMENT_SECONDS = 60                # shortest piece when cutting with ffmpeg
 SEARCH_RESULTS = 6
 
 _MESSAGES = {
@@ -172,7 +173,7 @@ def _find_file(prefix):
 
 
 def cleanup(prefix):
-    for f in glob.glob(f"{prefix}.*") + glob.glob(f"{prefix}_part*"):
+    for f in glob.glob(f"{prefix}*"):
         try:
             os.remove(f)
         except Exception:
@@ -231,7 +232,7 @@ def _split_ffmpeg(path, prefix, size, duration):
     if not ffmpeg or not duration:
         return None
     ext = os.path.splitext(path)[1]
-    seconds = max(60, int(MAX_PART_BYTES * 0.9 / (size / duration)))
+    seconds = max(MIN_SEGMENT_SECONDS, int(MAX_PART_BYTES * 0.9 / (size / duration)))
     try:
         subprocess.run(
             [ffmpeg, "-y", "-i", path, "-f", "segment", "-segment_time", str(seconds),

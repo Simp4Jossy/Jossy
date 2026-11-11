@@ -5,9 +5,7 @@ enter.pollinations.ai). Without a key Jay tries Pollinations' anonymous endpoint
 which may be slow or limited. Technical details never reach the chat.
 """
 import re
-import time
 import random
-import threading
 import urllib.parse
 
 import requests
@@ -18,9 +16,6 @@ except Exception:
     config = None
 
 MAX_PROMPT = 400
-ANON_GAP = 16                    # the anonymous tier allows about one image per 15 seconds
-_lock = threading.Lock()
-_last = [0.0]
 
 BLOCKED = re.compile(
     r"\b(nude|nudes|naked|nudity|porn\w*|sex\w*|nsfw|erotic\w*|hentai|boobs?|breasts?|"
@@ -84,33 +79,18 @@ def generate(prompt):
                      dict(base, nologo="true"), {}))
 
     kind, detail = "generic", ""
-    with _lock:                                  # one image at a time keeps us under the limit
+    for url, params, headers in attempts:
         try:
-            for url, params, headers in attempts:
-                for _try in range(2):
-                    if not headers and "key" not in params:
-                        wait = ANON_GAP - (time.time() - _last[0])
-                        if wait > 0:
-                            time.sleep(wait)
-                    try:
-                        r = requests.get(url, params=params, headers=headers, timeout=120)
-                    except Exception as e:
-                        detail = _scrub(e)
-                        break
-                    finally:
-                        _last[0] = time.time()
-                    ctype = (r.headers.get("content-type") or "").lower()
-                    if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 1000:
-                        return r.content
-                    detail = f"HTTP {r.status_code} {ctype}"
-                    if r.status_code in (401, 402, 403):
-                        kind = "key"
-                        break
-                    if r.status_code == 429:
-                        kind = "busy"
-                        time.sleep(ANON_GAP)      # wait out the limit, then try once more
-                        continue
-                    break
-        finally:
-            _last[0] = time.time()
+            r = requests.get(url, params=params, headers=headers, timeout=120)
+        except Exception as e:
+            detail = _scrub(e)
+            continue
+        ctype = (r.headers.get("content-type") or "").lower()
+        if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 1000:
+            return r.content
+        detail = f"HTTP {r.status_code} {ctype}"
+        if r.status_code in (401, 402, 403):
+            kind = "key"
+        elif r.status_code == 429:
+            kind = "busy"
     raise ImageError(kind, detail)
