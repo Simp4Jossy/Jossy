@@ -649,8 +649,8 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
             cat = CATEGORIES[game["cat"]]["label"]
             diff = DIFFICULTIES[game["diff"]][0]
             secs = game["secs"]
-            safe_edit(f"🎯 <b>Preparing your quiz…</b>\n"
-                      f"<blockquote>{cat} · {diff} · {game['n']} questions · "
+            safe_edit(f"<blockquote>🎯 <b>Preparing your quiz…</b>\n"
+                      f"{cat} · {diff} · {game['n']} questions · "
                       f"{secs}s each</blockquote>", chat_id, game["menu_id"])
 
             questions = get_questions(game["cat"], game["diff"], game["n"], api_key)
@@ -664,11 +664,11 @@ def register_quiz_handlers(bot, api_key, owner_id=0):
 
             bot.send_message(
                 chat_id,
-                "🔥 <b>Quiz started!</b>\n"
-                f"<blockquote>{cat} · {diff} · {total} questions · {secs}s each</blockquote>\n"
+                "<blockquote>🔥 <b>Quiz started!</b>\n"
+                f"{cat} · {diff} · {total} questions · {secs}s each\n\n"
                 "Anyone can vote. The right answer is revealed when the timer ends, "
                 "and your first answer is the one that counts. Ties are broken by speed. "
-                "Tap the 💡 on a question to see why the answer is right."
+                "Tap the 💡 on a question to see why the answer is right.</blockquote>"
                 "\n\nFirst question in 5 seconds…",
                 parse_mode="HTML")
             time.sleep(5)

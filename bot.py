@@ -72,6 +72,24 @@ except Exception as e:
     admin = None
     print(f"admin.py did not load: {e}")
 
+try:
+    import gate
+except Exception as e:
+    gate = None
+    print(f"gate.py did not load: {e}")
+
+try:
+    import premoji
+except Exception as e:
+    premoji = None
+    print(f"premoji.py did not load: {e}")
+
+try:
+    import stickerdrop
+except Exception as e:
+    stickerdrop = None
+    print(f"stickerdrop.py did not load: {e}")
+
 # Sticker IDs live in stickers.py
 try:
     from stickers import sticker_list
@@ -81,8 +99,8 @@ except Exception:
 init_db()
 
 bot = telebot.TeleBot(TELEGRAM_TOKEN, num_threads=8)
-if admin:
-    admin.register_admin_handlers(bot)
+if premoji:
+    premoji.install(bot)          # premium emojis (falls back to normal ones if refused)
 
 CHANNEL_USERNAME = "@Jossydynasty"
 
@@ -91,6 +109,15 @@ OWNER_ID = getattr(config, "OWNER_ID", 0)
 OWNER_USERNAME = "Simp4Jossy"
 # Add TIMEZONE = "Africa/Lagos" (or your zone) to config.py to change this
 DEFAULT_TZ = getattr(config, "TIMEZONE", "Africa/Lagos")
+
+if premoji:
+    premoji.register(bot, OWNER_ID)
+if admin:
+    # anti-link first, then the join gate, then the admin commands
+    admin.register_admin_handlers(
+        bot, after_antilink=(lambda bt: gate.register(bt, OWNER_ID)) if gate else None)
+elif gate:
+    gate.register(bot, OWNER_ID)
 
 if quiz:
     quiz.register_quiz_handlers(bot, GROK_API_KEY, OWNER_ID)
@@ -312,6 +339,8 @@ def safe_reply(message, text, parse_mode="HTML"):
 # CHANNEL MEMBERSHIP CHECK (private chats only)
 # ---------------------------------------------------------------
 def check_channel_membership(message):
+    if gate:                      # gate.py already blocked anyone who hasn't joined
+        return True
     user_id = message.from_user.id
     chat_id = message.chat.id
 
@@ -1378,6 +1407,8 @@ def imagine_command(message):
 @bot.message_handler(content_types=["sticker"])
 def handler_sticker(message):
     track_chat(message)
+    if stickerdrop:
+        stickerdrop.learn(message.sticker.file_id)
 
     if message.chat.type != "private" and not is_reply_to_bot(message):
         return
@@ -1666,7 +1697,14 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"Could not start the Bible scheduler: {e}")
 
+    if stickerdrop:
+        try:
+            stickerdrop.start(bot, lambda: list(groups_db.keys()), sticker_list, DEFAULT_TZ)
+        except Exception as e:
+            print(f"Could not start the sticker dropper: {e}")
+
     print("Jay is live...")
     bot.infinity_polling(
         skip_pending=True, timeout=30, long_polling_timeout=30,
-        allowed_updates=["message", "callback_query", "poll_answer", "my_chat_member"])
+        allowed_updates=["message", "edited_message", "callback_query", "poll_answer",
+                         "my_chat_member", "chat_member"])

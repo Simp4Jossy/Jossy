@@ -20,7 +20,7 @@ OWNER_ID = getattr(config, "OWNER_ID", 0) if config else 0
 ADMIN_STATUSES = ("administrator", "creator")
 
 
-def register_admin_handlers(bot):
+def register_admin_handlers(bot, after_antilink=None):
     cache = {}
 
     def my_id():
@@ -154,6 +154,139 @@ def register_admin_handlers(bot):
                 can_send_media_messages=can_send, can_send_other_messages=can_send,
                 can_add_web_page_previews=can_send)
 
+    # ------------------------------------------------------------ anti-link
+    # Links are deleted unless the sender is a group admin (or the owner).
+    # Admins can switch it per group with /antilink on|off.
+    LINK_FILE = "antilink.json"
+    link_state = {}
+    try:
+        with open(LINK_FILE, "r") as f:
+            link_state = json.load(f)
+    except Exception:
+        link_state = {}
+
+    admin_cache = {}          # (chat_id, user_id) -> (checked_at, is_admin)
+    warned = {}               # (chat_id, user_id) -> last warning time
+    LINK_TEXT = re.compile(r"(?:https?://|www\.|tg://|t\.me/|telegram\.(?:me|dog)/)\S+", re.I)
+    SYSTEM_SENDERS = (777000, 1087968824)   # Telegram service / anonymous-admin bot
+
+    def antilink_on(chat_id):
+        return link_state.get(str(chat_id), True)
+
+    def save_link_state():
+        try:
+            with open(LINK_FILE, "w") as f:
+                json.dump(link_state, f)
+        except Exception as e:
+            print(f"[admin] antilink save error: {e}")
+
+    def is_admin_cached(chat_id, user_id):
+        key = (chat_id, user_id)
+        hit = admin_cache.get(key)
+        if hit and time.time() - hit[0] < 120:
+            return hit[1]
+        try:
+            ok = bot.get_chat_member(chat_id, user_id).status in ADMIN_STATUSES
+        except Exception:
+            ok = True            # if I can't tell, never delete
+        admin_cache[key] = (time.time(), ok)
+        return ok
+
+    def entity_text(text, ent):
+        """Telegram entity offsets are in UTF-16 units."""
+        raw = (text or "").encode("utf-16-le")
+        return raw[ent.offset * 2:(ent.offset + ent.length) * 2].decode("utf-16-le", "ignore")
+
+    def find_links(message):
+        text = message.text or message.caption or ""
+        ents = message.entities or message.caption_entities or []
+        found = []
+        for e in ents:
+            if e.type == "url":
+                found.append(entity_text(text, e))
+            elif e.type == "text_link" and e.url:
+                found.append(e.url)
+        found += LINK_TEXT.findall(text)
+        return found
+
+    def only_tiktok_command(message, links):
+        """Let '/tt <tiktok link>' through, because Jay downloads those."""
+        first = (message.text or "").split(maxsplit=1)[0].lower() if message.text else ""
+        cmd = first.split("@")[0]
+        return cmd in ("/tt", "/tiktok") and all("tiktok.com" in l.lower() for l in links)
+
+    def should_delete(message):
+        if message.chat.type not in ("group", "supergroup"):
+            return False
+        if not antilink_on(message.chat.id):
+            return False
+        if message.sender_chat is not None:        # channel posts / anonymous admins
+            return False
+        user = message.from_user
+        if user is None or user.is_bot or user.id in SYSTEM_SENDERS:
+            return False
+        if OWNER_ID and user.id == OWNER_ID:
+            return False
+        links = find_links(message)
+        if not links:
+            return False
+        if only_tiktok_command(message, links):
+            return False
+        return not is_admin_cached(message.chat.id, user.id)
+
+    LINK_TYPES = ["text", "photo", "video", "document", "animation", "audio", "voice"]
+
+    def kill_link(message):
+        try:
+            bot.delete_message(message.chat.id, message.message_id)
+        except Exception as e:
+            print(f"[admin] antilink could not delete (I need 'Delete Messages'): {e}")
+            return
+        key = (message.chat.id, message.from_user.id)
+        if time.time() - warned.get(key, 0) < 30:
+            return
+        warned[key] = time.time()
+        try:
+            note = bot.send_message(
+                message.chat.id,
+                f"🚫 {tag(message.from_user.id, message.from_user.first_name)}, "
+                "links aren't allowed here. Only admins can post them.",
+                parse_mode="HTML")
+            t = threading.Timer(8, lambda: bot.delete_message(note.chat.id, note.message_id))
+            t.daemon = True
+            t.start()
+        except Exception as e:
+            print(f"[admin] antilink warning failed: {e}")
+
+    @bot.message_handler(func=should_delete, content_types=LINK_TYPES)
+    def antilink_message(message):
+        kill_link(message)
+
+    @bot.edited_message_handler(func=should_delete, content_types=LINK_TYPES)
+    def antilink_edited(message):
+        kill_link(message)
+
+    @bot.message_handler(commands=["antilink"])
+    def antilink_command(message):
+        if message.chat.type not in ("group", "supergroup"):
+            bot.reply_to(message, "This command only works in groups.")
+            return
+        if not allowed(message):
+            bot.reply_to(message, "Only group admins can use this command.")
+            return
+        parts = (message.text or "").split()
+        arg = parts[1].lower() if len(parts) > 1 else ""
+        if arg in ("on", "off"):
+            link_state[str(message.chat.id)] = (arg == "on")
+            save_link_state()
+        state = "ON ✅" if antilink_on(message.chat.id) else "OFF ❌"
+        say(message, f"🔗 Anti-link is {state}. Use /antilink on or /antilink off.")
+
+    # The join gate (if given) is registered right after anti-link, so it also covers
+    # the admin commands below.
+    if after_antilink:
+        after_antilink(bot)
+
     # ------------------------------------------------------------ ban / unban
     @bot.message_handler(commands=["ban"])
     def ban_user(message):
@@ -263,17 +396,65 @@ def register_admin_handlers(bot):
             fail(message, e, "Add New Admins")
 
     # ------------------------------------------------------------ welcome
+    welcome_lock = threading.Lock()
+    welcomed = {}             # (chat_id, user_id) -> time of last welcome
+    last_welcome = {}         # chat_id -> message_id of my last welcome
+
+    def send_welcome(chat, members):
+        """One welcome message for one or more people. Skips repeats and bots."""
+        with welcome_lock:
+            fresh = []
+            now = time.time()
+            for m in members:
+                if m.id == my_id() or m.is_bot:
+                    continue
+                if now - welcomed.get((chat.id, m.id), 0) < 120:
+                    continue
+                welcomed[(chat.id, m.id)] = now
+                fresh.append(m)
+            if not fresh:
+                return
+            if len(welcomed) > 2000:
+                for k in [k for k, v in welcomed.items() if now - v > 600]:
+                    welcomed.pop(k, None)
+
+            title = html.escape(chat.title or "the group", quote=False)
+            lines = [f"Hey {tag(m.id, m.first_name)} welcome to {title} we're glad to have you, "
+                     "I hope you enjoy your stay." for m in fresh]
+            text = "\n\n".join(lines)
+
+            old = last_welcome.pop(chat.id, None)
+            if old:                       # keep the chat clean: one welcome at a time
+                try:
+                    bot.delete_message(chat.id, old)
+                except Exception:
+                    pass
+            try:
+                sent = bot.send_message(chat.id, text, parse_mode="HTML")
+                last_welcome[chat.id] = sent.message_id
+            except Exception as e:
+                print(f"[admin] welcome error: {e}")
+
     @bot.message_handler(content_types=["new_chat_members"])
     def welcome_new_members(message):
         if message.chat.type not in ("group", "supergroup"):
             return
-        for member in message.new_chat_members:
-            if member.id == my_id() or member.is_bot:
-                continue
-            title = html.escape(message.chat.title or "the group", quote=False)
-            text = (f"Welcome to {title}, {tag(member.id, member.first_name)}! "
-                    "Glad to have you here. Enjoy your stay!")
-            try:
-                bot.send_message(message.chat.id, text, parse_mode="HTML")
-            except Exception as e:
-                print(f"[admin] welcome error: {e}")
+        send_welcome(message.chat, message.new_chat_members)
+
+    # Backup route: big groups hide "X joined" service messages, but if I'm an admin
+    # Telegram still tells me about every new member through chat_member updates.
+    try:
+        @bot.chat_member_handler()
+        def welcome_from_update(update):
+            if update.chat.type not in ("group", "supergroup"):
+                return
+            old, new = update.old_chat_member, update.new_chat_member
+            was_in = old.status in ("member", "administrator", "creator") or (
+                old.status == "restricted" and getattr(old, "is_member", False))
+            now_in = new.status == "member" or (
+                new.status == "restricted" and getattr(new, "is_member", False))
+            if now_in and not was_in:
+                send_welcome(update.chat, [new.user])
+    except AttributeError:
+        print("[admin] this telebot version has no chat_member_handler; "
+              "welcome works from join messages only.")
