@@ -6,8 +6,8 @@ Nobody can use Jay until they have joined BOTH:
 
 When someone who hasn't joined messages Jay (private chat) or tries to use him in a
 group (command, reply to him, @mention, or calling "Jay"), Jay answers with three
-stacked buttons: Group (top), Channel (middle), Verify (bottom). The owner's group
-also gets a short notice about who tried.
+stacked buttons: Group (top), Channel (middle), Verify (bottom). The owner gets a short
+private notice (DM) about who tried.
 
 Jay must be a member of the group and the channel to check membership
 (admin is best for the channel). If a check fails for a technical reason, nobody is
@@ -28,7 +28,6 @@ except Exception:
 CHANNEL = "@Jossydynasty"
 GROUP_USERNAME = "@Jossy_dynasty"
 GROUP_ID = -1004351377599
-LOG_CHAT = getattr(config, "GATE_LOG_CHAT", -1004351377599) if config else -1004351377599
 
 GROUP_URL = "https://t.me/Jossy_dynasty"
 CHANNEL_URL = "https://t.me/Jossydynasty"
@@ -186,8 +185,6 @@ def register(bot, owner_id=0):
         now = time.time()
         if now - logged.get(user.id, 0) < 3600:
             return
-        if message.chat.id == LOG_CHAT:
-            return
         logged[user.id] = now
         where = ("a private chat" if message.chat.type == "private"
                  else f"<b>{html.escape(message.chat.title or 'a group', quote=False)}</b>")
@@ -196,10 +193,12 @@ def register(bot, owner_id=0):
                 f"{tag(user)} ({handle}, <code>{user.id}</code>) tried to use Jay in {where}.\n"
                 f"Group: {'❌' if 'group' in missing else '✅'}  ·  "
                 f"Channel: {'❌' if 'channel' in missing else '✅'}")
+        if not owner_id:
+            return
         try:
-            bot.send_message(LOG_CHAT, text, parse_mode="HTML")
+            bot.send_message(owner_id, text, parse_mode="HTML")      # your DM only
         except Exception as e:
-            print(f"[gate] could not post in the log group {LOG_CHAT}: {e}")
+            print(f"[gate] could not DM the owner: {e}")
 
     @bot.message_handler(func=blocked, content_types=PRIVATE_TYPES)
     def gate_prompt(message):
