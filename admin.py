@@ -16,7 +16,7 @@ try:
 except Exception:
     config = None
 
-OWNER_ID = getattr(config, "OWNER_ID", 0) if config else 0
+OWNER_ID = (getattr(config, "OWNER_ID", 0) if config else 0) or 5569206259
 ADMIN_STATUSES = ("administrator", "creator")
 
 

@@ -25,6 +25,9 @@ MAX_PART_BYTES = 45 * 1024 * 1024       # each part sent to Telegram (limit is 5
 MAX_PARTS = 4
 MIN_SEGMENT_SECONDS = 60                # shortest piece when cutting with ffmpeg
 SEARCH_RESULTS = 6
+YOUTUBE_FALLBACK = True                 # search YouTube when SoundCloud has no playable copy
+MAX_TRIES = 8                           # candidates to try before giving up
+COOKIES_FILE = "cookies.txt"            # optional: helps if YouTube asks to "confirm you're not a bot"
 
 _MESSAGES = {
     "youtube": "I can't use YouTube links. Send a song name or a SoundCloud link.",
@@ -35,6 +38,7 @@ _MESSAGES = {
     "big": "That track is too big for me to send.",
     "private": "That track is private.",
     "region": "That track isn't available from my server's region.",
+    "drm": "I couldn't find a playable copy of that song. Try adding the artist's name.",
     "generic": "I couldn't get that song right now. Please try again later.",
 }
 
@@ -55,6 +59,8 @@ def available():
 
 def classify(e):
     s = str(e).lower()
+    if "drm" in s:
+        return "drm"
     if "no video results" in s or "no results" in s:
         return "missing"
     if "unsupported url" in s:
@@ -180,16 +186,113 @@ def cleanup(prefix):
             pass
 
 
-def download(info, prefix):
+def download(info, prefix, src="soundcloud"):
     """Downloads the audio (MP3 when possible, which works without ffmpeg)."""
     url = info.get("webpage_url") or info.get("url")
-    _extract(url, download=True, outtmpl=f"{prefix}.%(ext)s",
-             format="bestaudio[ext=mp3]/bestaudio",
-             max_filesize=MAX_PART_BYTES * MAX_PARTS)
+    extra = {}
+    if src == "youtube":
+        fmt = "bestaudio[ext=m4a]/bestaudio"
+        if shutil.which("ffmpeg"):          # turn webm/opus into a normal MP3
+            extra["postprocessors"] = [{"key": "FFmpegExtractAudio",
+                                        "preferredcodec": "mp3", "preferredquality": "192"}]
+        if os.path.exists(COOKIES_FILE):
+            extra["cookiefile"] = COOKIES_FILE
+    else:
+        fmt = "bestaudio[ext=mp3]/bestaudio"
+    _extract(url, download=True, outtmpl=f"{prefix}.%(ext)s", format=fmt,
+             max_filesize=MAX_PART_BYTES * MAX_PARTS, **extra)
     path = _find_file(prefix)
     if not path:
         raise MusicError("big", detail="no file was produced within the size limit")
     return path
+
+
+# ---------------------------------------------------------------
+# One call that tries every candidate until a song actually downloads
+# ---------------------------------------------------------------
+def _search(kind, q, n, src):
+    extra = {"cookiefile": COOKIES_FILE} if src == "youtube" and os.path.exists(COOKIES_FILE) else {}
+    found = _extract(f"{kind}{n}:{q}", extract_flat="in_playlist", **extra)
+    entries = [e for e in ((found or {}).get("entries") or []) if e]
+    for e in entries:
+        e["_src"] = src
+    entries.sort(key=lambda e: -_relevance(e, q))
+    return entries
+
+
+def _candidates(q, errors):
+    """SoundCloud results first, then YouTube search as a safety net."""
+    try:
+        yield from _search("scsearch", q, SEARCH_RESULTS + 4, "soundcloud")
+    except MusicError as e:
+        errors.append(e)
+    if YOUTUBE_FALLBACK:
+        try:
+            yield from _search("ytsearch", f"{q} audio", 5, "youtube")
+        except MusicError as e:
+            errors.append(e)
+
+
+def fetch(query, prefix):
+    """Returns (info, file_path). A DRM-locked, private or broken result never ends the
+    search: the next result is tried, so far more songs are found."""
+    if yt_dlp is None:
+        raise MusicError("generic", detail="yt-dlp is not installed")
+    q = query.strip()
+
+    if q.lower().startswith(("http://", "https://")) or re.search(r"(youtube\.com|youtu\.be)", q.lower()):
+        info = find_track(q)                      # links keep the old, strict behaviour
+        return info, download(info, prefix)
+
+    errors, seen = [], set()
+    tries = previews = 0
+    too_long = False
+    for entry in _candidates(q, errors):
+        if tries >= MAX_TRIES:
+            break
+        url = entry.get("webpage_url") or entry.get("url")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        src = entry.get("_src", "soundcloud")
+        dur = entry.get("duration") or 0
+        if dur > MAX_SECONDS:
+            too_long = True
+            continue
+        if 0 < dur <= PREVIEW_SECONDS:
+            previews += 1
+            continue
+        if src == "youtube" and 0 < dur < FULL_SONG_SECONDS:
+            continue                              # skip YouTube shorts and clips
+        tries += 1
+        try:
+            info = entry if dur else _extract(url)
+            if not info:
+                continue
+            d = info.get("duration") or 0
+            if d > MAX_SECONDS:
+                too_long = True
+                continue
+            if 0 < d <= PREVIEW_SECONDS:
+                previews += 1
+                continue
+            info.setdefault("webpage_url", url)
+            return info, download(info, prefix, src=src)
+        except MusicError as e:
+            print(f"Music: skipped one result ({src}, {e.kind}): {e.detail[:160]}")
+            errors.append(e)
+            cleanup(prefix)
+
+    if too_long and not errors:
+        raise MusicError("long")
+    if previews and not tries:
+        raise MusicError("previews")
+    real = [e for e in errors if e.kind not in ("drm", "missing")]
+    if real:
+        raise real[0]
+    if errors or tries:
+        raise MusicError("drm", detail="every result was locked or unavailable")
+    raise MusicError("missing")
 
 
 def _find_sync(window):

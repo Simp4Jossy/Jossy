@@ -105,7 +105,7 @@ if premoji:
 CHANNEL_USERNAME = "@Jossydynasty"
 
 # OWNER_ID must also be set in config.py ON THE PANEL (OWNER_ID = 123456789)
-OWNER_ID = getattr(config, "OWNER_ID", 0)
+OWNER_ID = getattr(config, "OWNER_ID", 0) or 5569206259   # Joseph, always recognised
 OWNER_USERNAME = "Simp4Jossy"
 # Add TIMEZONE = "Africa/Lagos" (or your zone) to config.py to change this
 DEFAULT_TZ = getattr(config, "TIMEZONE", "Africa/Lagos")
@@ -445,7 +445,9 @@ JAY_FACTS = (
     "you or hits on you, decline kindly but firmly and say you are a married "
     "man who loves his wife. Never say you have no wife. "
     "Joseph's own wife is Mrs. Jossy (Telegram @{bosswife}). Speak of her with "
-    "respect. "
+    "respect. NEVER mix the two women up: Nayella is YOUR wife, Mrs. Jossy is "
+    "JOSEPH's wife, and they are different people. When Joseph says 'my wife' "
+    "he means Mrs. Jossy, never Nayella. Never call Mrs. Jossy by the name Nayella. "
     "Your creator is Joseph (also called Jossy). Mention him only when it "
     "comes up, and only as the plain word Joseph, because tags are handled "
     "separately. If someone sincerely asks whether you are an AI, answer "
@@ -643,7 +645,7 @@ def get_groq_response(user_id, user_message, chat_type="private",
             " You are talking to Joseph (Jossy) himself, your creator and boss. "
             "You two are close and respect each other. Talk to him directly, "
             "warm and a little playful. Never talk about him in the third "
-            "person and never tag him.")
+            "person and never tag him. His wife is Mrs. Jossy, not Nayella.")
     elif spouse:
         who = (
             " You are talking to your wife, Nayella, the love of your life, and "
@@ -657,7 +659,8 @@ def get_groq_response(user_id, user_message, chat_type="private",
             " You are talking to Mrs. Jossy, Joseph's wife (your boss's wife). Treat "
             "her with warmth and respect, like a close friend's wife: polite, "
             "friendly and a little playful, never flirty. Call her Mrs. Jossy. "
-            "Make her feel at home and help with whatever she asks.")
+            "She is NOT Nayella and Nayella is not here: never call her Nayella, "
+            "babe, love or wife. Make her feel at home and help with whatever she asks.")
     else:
         who = (
             f" The user's name is {name} and {pronoun}. Be friendly, but not "
@@ -686,9 +689,13 @@ def get_groq_response(user_id, user_message, chat_type="private",
                      + who + group_rule + time_line
                      + (mathx.MATH_PROMPT if math and mathx else ""))
     history = record["messages"]
+    shown = history[-16:]
+    if bosswife:      # old replies that wrongly called her Nayella must not teach the model
+        shown = [dict(m, content=re.sub(r"nayella", "Mrs. Jossy", m["content"], flags=re.I))
+                 for m in shown]
     messages = (
         [{"role": "system", "content": system_prompt}]
-        + history[-16:]
+        + shown
         + [{"role": "user", "content": user_message}])
 
     raw = llm.chat(messages, temperature=0.9, timeout=60)
@@ -696,6 +703,9 @@ def get_groq_response(user_id, user_message, chat_type="private",
         if math and mathx:
             raw = mathx.fill_calcs(raw)
         ai_reply, plain_reply = clean_ai_text(raw, long=math)
+        if bosswife:
+            ai_reply = re.sub(r"nayella", "Mrs. Jossy", ai_reply, flags=re.I)
+            plain_reply = re.sub(r"nayella", "Mrs. Jossy", plain_reply, flags=re.I)
         if len(plain_reply) < 100 and REFUSAL_PATTERN.search(plain_reply):
             plain_reply = ai_reply = random.choice(
                 WIFE_FALLBACKS if spouse else REFUSAL_FALLBACKS)
@@ -1227,11 +1237,10 @@ def send_music(message, query):
     status = bot.reply_to(message, "🎧 Looking for your song...")
     prefix = f"song_{message.message_id}"
     try:
-        info = music.find_track(query)
+        info, path = music.fetch(query, prefix)
         title = (info.get("title") or query)[:64]
         artist = (info.get("uploader") or "")[:64]
         duration = int(info.get("duration") or 0)
-        path = music.download(info, prefix)
         parts = music.make_parts(path, prefix, duration)
         total = len(parts)
         for i, (file, secs) in enumerate(parts, 1):
@@ -1589,7 +1598,11 @@ def handle_all_text(message):
                 or recently_mentioned_wife(user.id))
 
     # Joseph's wife (Mrs. Jossy): tag her or say who she is
-    if boss and MY_WIFE_PATTERN.search(text) and re.search(r"\b(tag|who|whos|who's)\b", text, re.I):
+    boss_wife_ask = bool(
+        boss and re.search(r"\btag\b.{0,15}\b(wife|wifey|missus)\b", text, re.I | re.S)
+        and not re.search(r"\b(your|ur|nayella)\b", text, re.I))
+    if boss and (boss_wife_ask or (MY_WIFE_PATTERN.search(text)
+                                   and re.search(r"\b(tag|who|whos|who's)\b", text, re.I))):
         safe_reply(message, random.choice(BOSSWIFE_REPLIES).format(
             tag=get_bosswife_tag(ping=True)))
         return
