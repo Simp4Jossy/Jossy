@@ -1,4 +1,5 @@
 import io
+import collections
 import os
 import re
 import json
@@ -198,6 +199,11 @@ memory_db = load_json(MEMORY_FILE, {})
 groups_db = load_json(GROUPS_FILE, {})
 
 # Lamastu's real account can be set from Telegram with /setwife
+_bw = load_json("bosswife.json", {})
+if _bw.get("id"):
+    BOSSWIFE_ID = _bw["id"]
+    BOSSWIFE_USERNAME = _bw.get("username", BOSSWIFE_USERNAME)
+
 _spouse = load_json("spouse.json", {})
 # a saved file that still points to the old wife (Nayella) must not override Lamastu
 if _spouse.get("id") and _spouse.get("id") != 8674361049:
@@ -250,6 +256,10 @@ def track_chat(message):
         record_user(message.reply_to_message.from_user)
 
     if message.chat.type in ("group", "supergroup"):
+        said = (message.text or message.caption or "").strip()
+        if (said and not said.startswith("/") and message.from_user
+                and not message.from_user.is_bot):
+            log_chat(cid, message.message_id, who_label(message.from_user, with_role=True), said)
         if groups_db.get(str(cid), {}).get("title") != message.chat.title:
             groups_db[str(cid)] = {"title": message.chat.title or "Unnamed"}
             save_groups()
@@ -281,10 +291,14 @@ def is_boss(user):
     return (user.username or "").lower() == OWNER_USERNAME.lower()
 
 
+LAMASTU_ID = 8953715732            # Jay's wife, always recognised by account
+MRS_JOSSY_ID = 7736437172          # Joseph's wife, always recognised by account
+
+
 def is_spouse(user):
     if user is None:
         return False
-    if user.id == SPOUSE_ID:
+    if user.id == LAMASTU_ID or user.id == SPOUSE_ID:
         return True
     return (bool(SPOUSE_USERNAME)
             and (user.username or "").lower() == SPOUSE_USERNAME.lower())
@@ -293,10 +307,66 @@ def is_spouse(user):
 def is_bosswife(user):
     if user is None:
         return False
-    if user.id == BOSSWIFE_ID:
+    if user.id == MRS_JOSSY_ID or user.id == BOSSWIFE_ID:
         return True
     return (bool(BOSSWIFE_USERNAME)
             and (user.username or "").lower() == BOSSWIFE_USERNAME.lower())
+
+
+# ---------------------------------------------------------------
+# WHO IS WHO: people Jay knows personally, and a short memory of each group chat
+# ---------------------------------------------------------------
+KNOWN_FILE = "known_people.json"
+known_people = load_json(KNOWN_FILE, {})      # {"user id": {"name": ..., "relation": ...}}
+
+
+def known_person(user):
+    """(name, relation) for someone Jay knows personally, else None. Matched by account."""
+    if user is None:
+        return None
+    if is_boss(user):
+        return ("Joseph", "your creator and boss")
+    if is_spouse(user):
+        return ("Lamastu", "your wife, the love of your life")
+    if is_bosswife(user):
+        return ("Mrs. Jossy", "Joseph's wife, your boss's wife")
+    k = known_people.get(str(user.id))
+    if k:
+        return (k.get("name") or user.first_name or "friend",
+                k.get("relation") or "someone close to the family")
+    return None
+
+
+def who_label(user, with_role=False):
+    kp = known_person(user)
+    if kp:
+        short = {"your creator and boss": "your boss", "your wife, the love of your life": "your wife",
+                 "Joseph's wife, your boss's wife": "Joseph's wife"}.get(kp[1], kp[1])
+        return f"{kp[0]} ({short})" if with_role else kp[0]
+    return (user.first_name or "someone") if user else "someone"
+
+
+_chat_buf = {}
+_chat_buf_lock = threading.Lock()
+
+
+def log_chat(chat_id, msg_id, label, text):
+    text = " ".join((text or "").split())[:160]
+    if not text:
+        return
+    with _chat_buf_lock:
+        buf = _chat_buf.setdefault(chat_id, collections.deque(maxlen=14))
+        if msg_id and any(m[0] == msg_id for m in buf):
+            return
+        buf.append((msg_id, label, text, time.time()))
+
+
+def recent_chat_lines(chat_id, exclude_msg_id=None, n=10):
+    with _chat_buf_lock:
+        buf = list(_chat_buf.get(chat_id, ()))
+    cutoff = time.time() - 2 * 3600
+    return [f"{m[1]}: {m[2]}" for m in buf
+            if m[3] >= cutoff and m[0] != exclude_msg_id][-n:]
 
 
 def is_group_admin(message):
@@ -333,6 +403,8 @@ def is_addressed(message):
 
 
 def safe_reply(message, text, parse_mode="HTML"):
+    if message.chat.type != "private":
+        log_chat(message.chat.id, 0, "Jay", re.sub(r"<[^>]+>", "", html.unescape(text)))
     try:
         bot.reply_to(message, text, parse_mode=parse_mode)
     except Exception:
@@ -431,6 +503,18 @@ SYSTEM_PROMPT_BASE = (
     "confident one-liner. Charm, not desperation, and never crude.\n"
     "- If someone seems under 18, or is sad, stressed or serious, drop the "
     "flirting completely and just be kind and easygoing.\n\n"
+    "HOW YOU CHAT:\n"
+    "- Text like a real, sharp person: short and natural. Answer exactly what was "
+    "asked first, react to the actual last message, and remember what was said "
+    "earlier and WHO said it. Never repeat yourself or ask something already "
+    "answered.\n"
+    "- Never sound like an assistant: no 'How can I help', no lists, no lectures.\n"
+    "- Loyal to Joseph and to Lamastu. Self-respecting: you do not beg, chase or "
+    "put up with disrespect from random people. Answer rudeness with a calm, witty "
+    "line, never with anger.\n"
+    "- You know the people close to you without making a show of it. Never say "
+    "you checked an ID, account or system. If someone sincerely asks whether you "
+    "are an AI, be honest that you are.\n\n"
     "TEXT SLANG (understand it and answer naturally): ngl = not gonna lie, "
     "hru = how are you, hbu/wbu = how/what about you, wyd = what are you doing, "
     "bby/bb = baby, fr = for real, tbh = to be honest, idk = I don't know, "
@@ -529,6 +613,68 @@ BOSSWIFE_REPLIES = [
     "{tag} is Joseph's wife.",
     "Mrs. Jossy: {tag}",
 ]
+BOSSWIFE_REPLIES_TO_BOSS = [        # when Joseph himself asks: "your wife", not "Joseph's wife"
+    "Your wife, {tag} 💍",
+    "There she is: {tag}",
+    "{tag}, the queen herself.",
+]
+
+WHOAMI_PATTERN = re.compile(
+    r"^\W*(?:@\w+\W+)?(?:jay\W+)?(?:who\s+am\s+i|who\s+i\s+am|who\s+is\s+this|"
+    r"do\s+you\s+(?:know|remember)\s+(?:me|who\s+i\s+am)|you\s+know\s+me|"
+    r"what(?:'s|\s+is|s)\s+my\s+name)\W*$", re.I)
+
+
+SELF_ID_PATTERN = re.compile(
+    r"\b(?:i\s*['’]?m|i\s+am|it['’]?s\s+me|this\s+is|dis\s+is)\b.{0,25}?"
+    r"\b(lamastu|lamatsu|your\s+wife|ur\s+wife|mrs\.?\s*jossy|joseph|jossy|"
+    r"your\s+boss|your\s+creator)\b", re.I | re.S)
+
+
+def claim_reply(user, text):
+    """Someone Jay really knows says who they are: confirm it warmly, never doubt them."""
+    m = SELF_ID_PATTERN.search(text or "")
+    if not m:
+        return None
+    claim = m.group(1).lower()
+    if is_spouse(user) and re.search(r"lama|wife", claim):
+        return random.choice([
+            "I know it's you babe 💕 who else would it be?",
+            "Of course it's you, Lamastu 😏 how's my love?",
+            "Hey you 💕 I always know when it's my wife."])
+    if is_bosswife(user) and "jossy" in claim and "mrs" in claim:
+        return random.choice([
+            "Mrs. Jossy 💍 I know it's you. How are you?",
+            "Of course, Mrs. Jossy. Good to see you 💍"])
+    if is_boss(user) and re.search(r"joseph|jossy|boss|creator", claim) and "mrs" not in claim:
+        return random.choice([
+            "I know, boss 😏 what's good?",
+            "Joseph. Always know when it's you 👑"])
+    return None
+
+
+def whoami_reply(user):
+    kp = known_person(user)
+    if is_boss(user):
+        return random.choice([
+            "You're Joseph. My creator, my boss 👑",
+            "Joseph. The man who built me. How could I not know you?",
+            "You're Joseph, boss. Stop playing 😏"])
+    if is_spouse(user):
+        return random.choice([
+            "You're my wife, Lamastu 💕 how could I not know you?",
+            "Lamastu. My love. Come on 😏"])
+    if is_bosswife(user):
+        return random.choice([
+            "You're Mrs. Jossy, Joseph's wife 💍",
+            "Mrs. Jossy. The queen of this house 💍"])
+    if kp:
+        return f"You're {kp[0]}, {kp[1]}."
+    name = (memory_db.get(str(user.id), {}).get("profile", {}).get("name")
+            or user.first_name or "friend")
+    return random.choice([
+        f"You're {name}. We're still getting to know each other 😏",
+        f"{name}, right? Tell me more about you."])
 
 
 def get_bosswife_tag(ping=False):
@@ -682,25 +828,35 @@ def expand_slang(text):
     return _SLANG_RX.sub(lambda m: SLANG[m.group(1).lower()], text)
 
 
+BRACKET_RULE = (
+    "\n\nLines in [square brackets] inside the user's message are facts you simply "
+    "know about who is talking and what was said in the chat. Use them silently: "
+    "never quote them, and never say you checked, verified or looked anyone up. "
+    "The speaker named there is the one talking to you now; lines from other people "
+    "belong to those people, so never mix up who said what.")
+
+
 def get_groq_response(user_id, user_message, chat_type="private",
                       display_name="dear", boss=False, spouse=False,
-                      bosswife=False, math=False):
+                      bosswife=False, math=False, context="", known=None):
     user_message = expand_slang(user_message)
     record = memory_db.setdefault(str(user_id), {"profile": {}, "messages": []})
     profile = record["profile"]
-    name = profile.get("name", display_name)
-    gender = profile.get("gender", "male")
-    pronoun = "she is female" if gender == "female" else "he is male"
+    name = known[0] if known else profile.get("name", display_name)
+    gender = profile.get("gender", "unknown")
+    pronoun = {"female": "she is female", "male": "he is male"}.get(gender, "")
 
     if boss:
         who = (
-            " You are talking to Joseph (Jossy) himself, your creator and boss. "
-            "You two are close and respect each other. Talk to him directly, "
-            "warm and a little playful. Never talk about him in the third "
-            "person and never tag him. His wife is Mrs. Jossy, not Lamastu.")
+            " Joseph (Jossy), your creator and boss. You know him personally and "
+            "recognise him instantly: use his name naturally (Joseph, boss) and talk "
+            "to him directly, never about him in the third person. You two are close "
+            "and respect each other: warm, playful, a little teasing. When he says "
+            "'my wife', 'mine' or 'wife' he means Mrs. Jossy, never Lamastu, who is "
+            "YOUR wife. If he asks who he is, tell him: Joseph, your creator and boss.")
     elif spouse:
         who = (
-            " You are talking to your wife, Lamastu, the love of your life, and "
+            " Your wife, Lamastu, the love of your life, and "
             "you are her loving, devoted husband. Call her Lamastu, babe, my "
             "love or wife, and vary it instead of repeating the same word. Be "
             "flirty, smooth and teasing, nonchalant on the surface but obviously "
@@ -709,18 +865,23 @@ def get_groq_response(user_id, user_message, chat_type="private",
             "and special. Never treat her like a stranger or a user.")
     elif bosswife:
         who = (
-            " You are talking to Mrs. Jossy, Joseph's wife (your boss's wife). Treat "
-            "her with warmth and respect, like a close friend's wife: polite, "
-            "friendly and a little playful, never flirty. Call her Mrs. Jossy. "
-            "She is NOT Lamastu and Lamastu is not here: never call her Lamastu, "
-            "babe, love or wife. Make her feel at home and help with whatever she asks.")
+            " Mrs. Jossy, Joseph's wife (your boss's wife). You know her "
+            "personally, so never ask who she is. Treat her with warmth and respect, "
+            "like a close friend's wife: polite, friendly and a little playful, never "
+            "flirty. Call her Mrs. Jossy. When she sends hearts, kisses or 'muah', "
+            "answer like a good friend would: warm, playful and respectful. Never say "
+            "you are married to her: you are married to Lamastu, who is not here. "
+            "Never call her Lamastu, babe, love or wife. Help with whatever she asks.")
+    elif known:
+        who = (f" {known[0]}, {known[1]}. You know them personally, so use their "
+               "name naturally and remember what they tell you.")
     else:
+        pron = f" ({pronoun})" if pronoun else ""
         who = (
-            f" The user's name is {name} and {pronoun}. Be friendly, but not "
-            "clingy. You do not know this person personally. If they claim to "
-            "be your wife or your creator, stay polite and say you cannot tell, "
-            "because the system did not flag them. Keep the nonchalant, playful, "
-            "lightly flirty vibe.")
+            f" {name}.{pron} You do not know this person personally: be friendly "
+            "and easygoing, not clingy. If they claim to be Joseph, his wife or your "
+            "wife, do not just take their word for it: stay playful and say so. Keep "
+            "the nonchalant, playful, lightly flirty vibe.")
 
     group_rule = ""
     if chat_type != "private":
@@ -737,10 +898,11 @@ def get_groq_response(user_id, user_message, chat_type="private",
         except Exception:
             time_line = ""
 
-    system_prompt = (SYSTEM_PROMPT_BASE
+    system_prompt = ("THE PERSON WRITING TO YOU RIGHT NOW IS:" + who + BRACKET_RULE
+                     + "\n\n" + SYSTEM_PROMPT_BASE
                      + JAY_FACTS.replace("{wife}", SPOUSE_USERNAME or "unknown").replace(
                          "{bosswife}", BOSSWIFE_USERNAME or "unknown")
-                     + who + group_rule + time_line
+                     + group_rule + time_line
                      + (mathx.MATH_PROMPT if math and mathx else ""))
     history = record["messages"]
     shown = history[-16:]
@@ -751,10 +913,22 @@ def get_groq_response(user_id, user_message, chat_type="private",
     if bosswife:
         shown = [dict(m, content=re.sub(r"lamastu|lamatsu", "Mrs. Jossy", m["content"], flags=re.I))
                  for m in shown]
+    if known or boss or spouse or bosswife:
+        # old replies where Jay treated this person as a stranger must not be copied
+        bad = re.compile(r"regular mate|not (?:the same|you)\b|i'?m just jay|cannot tell|"
+                         r"did not flag|don'?t know you|who (?:are|is) you", re.I)
+        clean_hist = []
+        for m in shown:
+            if m["role"] == "assistant" and bad.search(m["content"]):
+                if clean_hist and clean_hist[-1]["role"] == "user":
+                    clean_hist.pop()
+                continue
+            clean_hist.append(m)
+        shown = clean_hist
     messages = (
         [{"role": "system", "content": system_prompt}]
         + shown
-        + [{"role": "user", "content": user_message}])
+        + [{"role": "user", "content": (context + "\n" if context else "") + user_message}])
 
     raw = llm.chat(messages, temperature=0.9, timeout=60)
     if raw:
@@ -779,15 +953,26 @@ def get_groq_response(user_id, user_message, chat_type="private",
 
 def ask_jay(message, text, math=False):
     user = message.from_user
+    kp = known_person(user)
     reply = message.reply_to_message
-    quoted = ((reply.text or reply.caption or "").strip()
-              if reply is not None else "")
-    if quoted:
-        text = f'(replying to: "{quoted[:300]}")\n{text}'
+    ctx = []
+    if message.chat.type in ("group", "supergroup"):
+        lines = recent_chat_lines(message.chat.id, exclude_msg_id=message.message_id)
+        if lines:
+            ctx.append("[Recent chat, oldest first:\n" + "\n".join(lines) + "]")
+    line = f"[Speaking to you now: {who_label(user, with_role=True)}"
+    if reply is not None and reply.from_user is not None:
+        quoted = (reply.text or reply.caption or "").strip()
+        if quoted:
+            author = ("you (Jay)" if reply.from_user.id == get_bot_info().id
+                      else who_label(reply.from_user, with_role=True))
+            line += f'; replying to {author}: "{quoted[:300]}"'
+    ctx.append(line + "]")
     return get_groq_response(
         user.id, text, message.chat.type, user.first_name or "dear",
         boss=is_boss(user), spouse=is_spouse(user),
-        bosswife=is_bosswife(user), math=math)
+        bosswife=is_bosswife(user), math=math,
+        context="\n".join(ctx), known=kp)
 
 
 # ---------------------------------------------------------------
@@ -798,6 +983,14 @@ def start_message(message):
     track_chat(message)
     if message.chat.type != "private":
         return
+    kp = known_person(message.from_user)
+    if kp:
+        record = memory_db.setdefault(
+            str(message.from_user.id), {"profile": {}, "messages": []})
+        record["profile"]["name"] = kp[0]
+        save_memory()
+        bot.send_message(message.chat.id, f"Hey {kp[0]} 🍷 what's good?")
+        return
     bot.send_message(message.chat.id, "Hey! What is your name?")
     bot.register_next_step_handler(message, process_name)
 
@@ -807,25 +1000,11 @@ def process_name(message):
         bot.send_message(message.chat.id, "Please just type your name 😅")
         bot.register_next_step_handler(message, process_name)
         return
-    name = message.text.strip()
+    name = message.text.strip()[:40]
     record = memory_db.setdefault(
         str(message.from_user.id), {"profile": {}, "messages": []})
-    record["profile"].update({"name": name, "gender": "unknown"})
+    record["profile"]["name"] = name
     save_memory()
-    bot.send_message(
-        message.chat.id, f"Nice to meet you, {name}. Are you male or female?")
-    bot.register_next_step_handler(message, process_gender)
-
-
-def process_gender(message):
-    gender_input = (message.text or "").lower()
-    gender = "female" if ("female" in gender_input or "girl" in gender_input
-                          or "woman" in gender_input) else "male"
-    record = memory_db.setdefault(
-        str(message.from_user.id), {"profile": {}, "messages": []})
-    record["profile"]["gender"] = gender
-    save_memory()
-    name = record["profile"].get("name", "dear")
     bot.send_message(
         message.chat.id,
         f"Welcome, {name}! I am glad to have you here 🍷\n\n"
@@ -858,12 +1037,16 @@ def help_command(message):
         "• /hs - See a user's name history\n"
         "• /hidehistory - Hide or show your own history\n"
         "• /forgetme - Clear what I remember about you\n"
-        "• /play - Play music (or just say 'play burna boy')\n"
-        "• /imagine - Make an image\n"
+        "• /play - Play a song (or just say 'play burna boy')\n"
+        "• /pic - Find real pictures (or say 'show me a pic of lions')\n"
+        "• /imagine - Draw an AI image\n"
         "• /quiz - Start a quiz game\n"
         "• /leaderboard - Quiz leaderboard\n"
         "• /time - Time anywhere (like /time London)\n"
-        "• /tt - Download a TikTok video\n\n"
+        "• /tt - Download a TikTok video\n"
+        "• /link - Get this group's link\n\n"
+        "Group admins: /lock (lock or unlock the chat), /antilink on or off, "
+        "/ban, /unban, /mute, /unmute, /promote, /tagall\n\n"
         "Just chat with me normally. In groups, call 'Jay' or reply to my "
         "messages. You can also send pictures and voice notes!")
     bot.send_message(message.chat.id, help_text, parse_mode="Markdown")
@@ -904,6 +1087,81 @@ def set_wife_command(message):
     SPOUSE_ID, SPOUSE_USERNAME = new_id, new_username
     save_json("spouse.json", {"id": new_id, "username": new_username})
     bot.reply_to(message, "✅ Saved.")
+
+
+@bot.message_handler(commands=["setbosswife"])
+def set_bosswife_command(message):
+    global BOSSWIFE_ID, BOSSWIFE_USERNAME
+    if not is_boss(message.from_user):
+        bot.reply_to(message, "Only the owner can use this command.")
+        return
+    reply = message.reply_to_message
+    parts = message.text.split()
+    if reply is not None and reply.from_user is not None and not reply.from_user.is_bot:
+        target = reply.from_user
+        new_id, new_username = target.id, (target.username or "")
+    elif len(parts) > 1 and parts[1].isdigit():
+        new_id, new_username = int(parts[1]), ""
+    else:
+        bot.reply_to(message, "Reply to Mrs. Jossy's message with /setbosswife, "
+                              "or use /setbosswife her_numeric_id")
+        return
+    if new_id == message.from_user.id:
+        bot.reply_to(message, "That is your own account. Reply to Mrs. Jossy's message.")
+        return
+    BOSSWIFE_ID, BOSSWIFE_USERNAME = new_id, new_username
+    save_json("bosswife.json", {"id": new_id, "username": new_username})
+    bot.reply_to(message, "✅ Saved. I'll know Mrs. Jossy from now on.")
+
+
+@bot.message_handler(commands=["know"])
+def know_command(message):
+    if not is_boss(message.from_user):
+        bot.reply_to(message, "Only the owner can use this command.")
+        return
+    reply = message.reply_to_message
+    parts = message.text.split(maxsplit=1)
+    if (reply is None or reply.from_user is None or reply.from_user.is_bot
+            or len(parts) < 2 or not parts[1].strip()):
+        bot.reply_to(message, "Reply to their message with: /know Name | who they are to us "
+                              "(the second part is optional)")
+        return
+    name, _, relation = parts[1].partition("|")
+    known_people[str(reply.from_user.id)] = {
+        "name": name.strip()[:40],
+        "relation": relation.strip()[:120] or "someone close to the family"}
+    save_json(KNOWN_FILE, known_people)
+    bot.reply_to(message, f"✅ I'll know {name.strip()[:40]} from now on.")
+
+
+@bot.message_handler(commands=["forget"])
+def forget_command(message):
+    if not is_boss(message.from_user):
+        bot.reply_to(message, "Only the owner can use this command.")
+        return
+    reply = message.reply_to_message
+    if reply is None or reply.from_user is None:
+        bot.reply_to(message, "Reply to the person's message with /forget")
+        return
+    if known_people.pop(str(reply.from_user.id), None) is not None:
+        save_json(KNOWN_FILE, known_people)
+        bot.reply_to(message, "Done. They're a regular member again.")
+    else:
+        bot.reply_to(message, "I didn't have them saved.")
+
+
+@bot.message_handler(commands=["who"])
+def who_command(message):
+    """Owner-only check: what Jay sees for a person (reply to them, or yourself)."""
+    if not is_boss(message.from_user):
+        return
+    reply = message.reply_to_message
+    target = reply.from_user if reply is not None and reply.from_user else message.from_user
+    kp = known_person(target)
+    seen = f"{kp[0]}, {kp[1]}" if kp else "a regular member"
+    uname = f"@{target.username}" if target.username else "none"
+    bot.reply_to(message, f"👤 {target.first_name}\nID: {target.id}\nUsername: {uname}\n"
+                          f"I see them as: {seen}")
 
 
 @bot.message_handler(commands=["time"])
@@ -1841,17 +2099,28 @@ def handle_all_text(message):
                 or recently_mentioned_wife(user.id))
 
     # Joseph's wife (Mrs. Jossy): tag her or say who she is
-    boss_wife_ask = bool(
-        boss and re.search(r"\btag\b.{0,15}\b(wife|wifey|missus)\b", text, re.I | re.S)
-        and not re.search(r"\b(your|ur|lamastu|lamatsu)\b", text, re.I))
+    if WHOAMI_PATTERN.search(text):
+        safe_reply(message, whoami_reply(user))
+        return
+    claimed = claim_reply(user, text)
+    if claimed:
+        safe_reply(message, claimed)
+        return
+
+    boss_wife_ask = bool(boss and (
+        (re.search(r"\btag\b.{0,15}\b(wife|wifey|missus)\b", text, re.I | re.S)
+         and not re.search(r"\b(your|ur|lamastu|lamatsu)\b", text, re.I))
+        or re.search(r"\btag\s+(?:mine|my\s+own|my\s+(?:wife|wifey|queen|lady|woman|babe|"
+                     r"baby|missus|better\s+half))\b", text, re.I)))
     if boss and (boss_wife_ask or (MY_WIFE_PATTERN.search(text)
                                    and re.search(r"\b(tag|who|whos|who's)\b", text, re.I))):
-        safe_reply(message, random.choice(BOSSWIFE_REPLIES).format(
+        safe_reply(message, random.choice(BOSSWIFE_REPLIES_TO_BOSS).format(
             tag=get_bosswife_tag(ping=True)))
         return
     if BOSSWIFE_PATTERN.search(text) and re.search(
             r"\b(tag|who|whos|who's|mention|call|show)\b", text, re.I):
-        safe_reply(message, random.choice(BOSSWIFE_REPLIES).format(
+        safe_reply(message, random.choice(
+            BOSSWIFE_REPLIES_TO_BOSS if boss else BOSSWIFE_REPLIES).format(
             tag=get_bosswife_tag(ping=boss)))
         return
 
