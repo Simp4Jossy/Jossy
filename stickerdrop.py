@@ -1,8 +1,8 @@
-"""Random sticker drops for Jay.
+"""Random sticker drops for Jay: about one sticker every 2 hours in each group.
 
-Every day each group gets 10 to 14 stickers, spread from the moment Jay starts
-(or 06:00) until about 23:50 in the configured timezone. The day's plan is saved
-in sticker_plan.json, so restarting the bot does not lose or repeat drops.
+Drops land at random moments (2 hours, give or take 20%) between 06:00 and 23:50 in
+the configured timezone, never at night. The next drop time of every group is saved
+in sticker_next.json, so restarting the bot does not cause a burst of stickers.
 
 Stickers come from stickers.py (sticker_list) plus any sticker Jay has seen in a
 chat (learned_stickers.json), so it still works if sticker_list is empty.
@@ -18,10 +18,11 @@ try:
 except Exception:          # very old Python
     ZoneInfo = None
 
-PLAN_FILE = "sticker_plan.json"
+STATE_FILE = "sticker_next.json"
 LEARNED_FILE = "learned_stickers.json"
-MIN_PER_DAY = 10
-MAX_PER_DAY = 14
+INTERVAL = 2 * 60 * 60     # one sticker per 2 hours
+JITTER = 0.2               # +/- 20 % so it never feels like a clock
+STALE = 30 * 60            # a drop missed by more than this (bot was off) is rescheduled
 START_HOUR = 6
 END_HOUR, END_MINUTE = 23, 50
 TICK = 30                  # seconds between checks
@@ -74,18 +75,32 @@ def _now_local(tz_name):
     return datetime.datetime.now()
 
 
-def _make_times(now_local):
-    """10-14 evenly spread, slightly random times (epoch seconds) for the rest of today."""
-    n = random.randint(MIN_PER_DAY, MAX_PER_DAY)
-    day_start = now_local.replace(hour=START_HOUR, minute=0, second=0, microsecond=0)
-    day_end = now_local.replace(hour=END_HOUR, minute=END_MINUTE, second=0, microsecond=0)
-    start = max(now_local + datetime.timedelta(seconds=60), day_start)
-    if start >= day_end:                       # started very late: still do the full count
-        day_end = start + datetime.timedelta(minutes=45)
-    span = (day_end - start).total_seconds()
-    slot = span / n
-    t0 = start.timestamp()
-    return [t0 + i * slot + random.uniform(0.15, 0.85) * slot for i in range(n)]
+def _in_hours(dt):
+    start = dt.replace(hour=START_HOUR, minute=0, second=0, microsecond=0)
+    end = dt.replace(hour=END_HOUR, minute=END_MINUTE, second=0, microsecond=0)
+    return start <= dt <= end
+
+
+def _fix_night(dt):
+    """Night is quiet: move a time that falls outside 06:00-23:50 to the next morning."""
+    if _in_hours(dt):
+        return dt
+    day = dt if dt.hour < START_HOUR else dt + datetime.timedelta(days=1)
+    morning = day.replace(hour=START_HOUR, minute=0, second=0, microsecond=0)
+    return morning + datetime.timedelta(minutes=random.randint(0, 60))
+
+
+def _next_drop(now_local, seconds):
+    return _fix_night(now_local + datetime.timedelta(seconds=seconds)).timestamp()
+
+
+def _next_regular(now_local):
+    return _next_drop(now_local, INTERVAL * random.uniform(1 - JITTER, 1 + JITTER))
+
+
+def _next_first(now_local):
+    """A group seen for the first time gets its first sticker within 10-110 minutes."""
+    return _next_drop(now_local, random.uniform(10, 110) * 60)
 
 
 def _drop(bot, gid, pool):
@@ -107,27 +122,26 @@ def _loop(bot, get_group_ids, sticker_list, tz_name):
     while True:
         try:
             now_local = _now_local(tz_name)
-            today = now_local.date().isoformat()
-            plan = _load(PLAN_FILE, {})
-            if plan.get("date") != today:
-                plan = {"date": today, "groups": {}}
-
+            now = time.time()
+            state = _load(STATE_FILE, {})
             changed = False
             pool = _pool(sticker_list)
             for gid in get_group_ids():
                 gid = str(gid)
-                entry = plan["groups"].get(gid)
-                if entry is None:
-                    entry = {"times": _make_times(now_local), "done": 0}
-                    plan["groups"][gid] = entry
+                due = state.get(gid)
+                if due is None:
+                    state[gid] = _next_first(now_local)
                     changed = True
-                if entry["done"] < len(entry["times"]) and time.time() >= entry["times"][entry["done"]]:
-                    if _drop(bot, gid, pool):
-                        entry["done"] += 1
+                elif now >= due:
+                    if now - due > STALE or not _in_hours(now_local):
+                        state[gid] = _next_regular(now_local)      # missed it: don't burst
                         changed = True
-                    time.sleep(1)
+                    elif _drop(bot, gid, pool):
+                        state[gid] = _next_regular(now_local)
+                        changed = True
+                        time.sleep(1)
             if changed:
-                _save(PLAN_FILE, plan)
+                _save(STATE_FILE, state)
         except Exception as e:
             print(f"[stickerdrop] loop error: {e}")
         time.sleep(TICK)
@@ -138,4 +152,4 @@ def start(bot, get_group_ids, sticker_list, tz_name="Africa/Lagos"):
     threading.Thread(
         target=_loop, args=(bot, get_group_ids, sticker_list, tz_name),
         daemon=True, name="stickerdrop").start()
-    print("[stickerdrop] started: 10-14 stickers per group per day")
+    print("[stickerdrop] started: about 1 sticker per group every 2 hours")

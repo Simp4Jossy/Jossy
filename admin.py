@@ -395,6 +395,139 @@ def register_admin_handlers(bot, after_antilink=None):
         except Exception as e:
             fail(message, e, "Add New Admins")
 
+    # ------------------------------------------------------------ lock / unlock
+    # /lock  -> only admins can send messages.  /unlock -> back to how it was.
+    LOCK_FILE = "locked_groups.json"
+    lock_lock = threading.Lock()
+
+    def load_locks():
+        try:
+            with open(LOCK_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def save_locks(data):
+        try:
+            with open(LOCK_FILE, "w") as f:
+                json.dump(data, f)
+        except Exception as e:
+            print(f"[admin] lock save error: {e}")
+
+    NOBODY = dict(
+        can_send_messages=False, can_send_audios=False, can_send_documents=False,
+        can_send_photos=False, can_send_videos=False, can_send_video_notes=False,
+        can_send_voice_notes=False, can_send_polls=False, can_send_other_messages=False,
+        can_add_web_page_previews=False, can_send_media_messages=False,
+        can_invite_users=False, can_pin_messages=False, can_change_info=False)
+    OPEN = dict(
+        can_send_messages=True, can_send_audios=True, can_send_documents=True,
+        can_send_photos=True, can_send_videos=True, can_send_video_notes=True,
+        can_send_voice_notes=True, can_send_polls=True, can_send_other_messages=True,
+        can_add_web_page_previews=True, can_send_media_messages=True,
+        can_invite_users=True, can_pin_messages=False, can_change_info=False)
+
+    def make_perms(flags):
+        """ChatPermissions with only the fields this telebot version understands."""
+        import inspect
+        params = inspect.signature(types.ChatPermissions.__init__).parameters
+        if any(p.kind == p.VAR_KEYWORD for p in params.values()):
+            return types.ChatPermissions(**flags)
+        return types.ChatPermissions(**{k: v for k, v in flags.items() if k in params})
+
+    @bot.message_handler(commands=["lock"])
+    def lock_group(message):
+        if message.chat.type not in ("group", "supergroup"):
+            bot.reply_to(message, "This command only works in groups.")
+            return
+        if not allowed(message):
+            bot.reply_to(message, "Only group admins can lock the group.")
+            return
+        cid = str(message.chat.id)
+        with lock_lock:
+            locks = load_locks()
+            if cid in locks:
+                say(message, "🔒 The group is already locked. Send /unlock to open it.")
+                return
+            try:
+                current = bot.get_chat(message.chat.id).permissions
+                saved = current.to_dict() if current else dict(OPEN)
+                bot.set_chat_permissions(message.chat.id, make_perms(NOBODY))
+            except Exception as e:
+                fail(message, e, "Ban users")
+                return
+            locks[cid] = saved
+            save_locks(locks)
+        say(message, "🔒 <b>Group locked</b>\n"
+                     "<blockquote>Only admins can talk now. Send /unlock to open the chat again.</blockquote>")
+
+    @bot.message_handler(commands=["unlock"])
+    def unlock_group(message):
+        if message.chat.type not in ("group", "supergroup"):
+            bot.reply_to(message, "This command only works in groups.")
+            return
+        if not allowed(message):
+            bot.reply_to(message, "Only group admins can unlock the group.")
+            return
+        cid = str(message.chat.id)
+        with lock_lock:
+            locks = load_locks()
+            saved = locks.get(cid)
+            try:
+                try:
+                    perms = make_perms(saved or OPEN)
+                except Exception:
+                    perms = make_perms(OPEN)
+                bot.set_chat_permissions(message.chat.id, perms)
+            except Exception as e:
+                fail(message, e, "Ban users")
+                return
+            locks.pop(cid, None)
+            save_locks(locks)
+        say(message, "🔓 <b>Group unlocked</b>\n<blockquote>Everyone can chat again.</blockquote>")
+
+    # ------------------------------------------------------------ /link
+    LINKS_FILE = "group_links.json"
+
+    @bot.message_handler(commands=["link"])
+    def group_link(message):
+        if message.chat.type not in ("group", "supergroup"):
+            bot.reply_to(message, "Use /link inside the group you want the link for.")
+            return
+        cid = str(message.chat.id)
+        chat, link = None, None
+        try:
+            chat = bot.get_chat(message.chat.id)
+        except Exception as e:
+            print(f"[admin] /link get_chat failed: {e}")
+        if chat is not None:
+            if getattr(chat, "username", None):
+                link = f"https://t.me/{chat.username}"
+            elif getattr(chat, "invite_link", None):
+                link = chat.invite_link
+        if not link:
+            try:
+                with open(LINKS_FILE, "r") as f:
+                    link = json.load(f).get(cid)
+            except Exception:
+                link = None
+        if not link:
+            try:                                  # an extra link: the old ones keep working
+                link = bot.create_chat_invite_link(message.chat.id, name="Jay").invite_link
+                try:
+                    with open(LINKS_FILE, "r") as f:
+                        saved = json.load(f)
+                except Exception:
+                    saved = {}
+                saved[cid] = link
+                with open(LINKS_FILE, "w") as f:
+                    json.dump(saved, f)
+            except Exception as e:
+                fail(message, e, "Invite users via link")
+                return
+        title = html.escape((chat.title if chat else message.chat.title) or "this group", quote=False)
+        say(message, f"🔗 <b>{title}</b>\n<blockquote>{link}</blockquote>")
+
     # ------------------------------------------------------------ welcome
     welcome_lock = threading.Lock()
     welcomed = {}             # (chat_id, user_id) -> time of last welcome
