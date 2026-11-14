@@ -138,8 +138,24 @@ def install(bot):
                 print(f"[premoji] premium emoji refused, editing with normal version: {e}")
         return orig_edit(text, *args, **kw)
 
+    orig_audio = bot.send_audio
+
+    def send_audio(chat_id, audio, *args, **kw):
+        cap = kw.get("caption")
+        if _map and not args and cap and (kw.get("parse_mode") or "").upper() == "HTML":
+            new_cap = to_html(cap)
+            if new_cap != cap:
+                try:
+                    return orig_audio(chat_id, audio, **dict(kw, caption=new_cap))
+                except ApiTelegramException as e:
+                    print(f"[premoji] premium emoji refused in caption, resending normal: {e}")
+                    if hasattr(audio, "seek"):
+                        audio.seek(0)
+        return orig_audio(chat_id, audio, *args, **kw)
+
     bot.send_message = send_message
     bot.edit_message_text = edit_message_text
+    bot.send_audio = send_audio
 
 
 def button_icon(emoji):

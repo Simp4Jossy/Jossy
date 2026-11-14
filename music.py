@@ -12,6 +12,7 @@ import glob
 import math
 import shutil
 import subprocess
+import concurrent.futures
 
 try:
     import yt_dlp
@@ -19,7 +20,8 @@ except Exception:
     yt_dlp = None
 
 MAX_SECONDS = 2 * 60 * 60               # longest track I will take
-PREVIEW_SECONDS = 35                    # SoundCloud previews are about 30 s
+PREVIEW_SECONDS = 45                    # SoundCloud previews are about 30 s (links)
+MIN_SONG_SECONDS = 60                   # search results shorter than this are previews/clips
 FULL_SONG_SECONDS = 90                  # prefer results at least this long
 MAX_PART_BYTES = 45 * 1024 * 1024       # each part sent to Telegram (limit is 50 MB)
 MAX_PARTS = 4
@@ -187,55 +189,121 @@ def cleanup(prefix):
 
 
 def download(info, prefix, src="soundcloud"):
-    """Downloads the audio (MP3 when possible, which works without ffmpeg)."""
+    """Downloads the audio. YouTube gives m4a (fast, no conversion); SoundCloud prefers mp3.
+    Also fills in album / artist / track when the site knows them."""
     url = info.get("webpage_url") or info.get("url")
     extra = {}
     if src == "youtube":
         fmt = "bestaudio[ext=m4a]/bestaudio"
-        if shutil.which("ffmpeg"):          # turn webm/opus into a normal MP3
-            extra["postprocessors"] = [{"key": "FFmpegExtractAudio",
-                                        "preferredcodec": "mp3", "preferredquality": "192"}]
         if os.path.exists(COOKIES_FILE):
             extra["cookiefile"] = COOKIES_FILE
     else:
         fmt = "bestaudio[ext=mp3]/bestaudio"
-    _extract(url, download=True, outtmpl=f"{prefix}.%(ext)s", format=fmt,
-             max_filesize=MAX_PART_BYTES * MAX_PARTS, **extra)
+    full = _extract(url, download=True, outtmpl=f"{prefix}.%(ext)s", format=fmt,
+                    max_filesize=MAX_PART_BYTES * MAX_PARTS, **extra)
+    for k in ("album", "artist", "track", "release_year"):
+        if full and full.get(k) and not info.get(k):
+            info[k] = full[k]
     path = _find_file(prefix)
     if not path:
         raise MusicError("big", detail="no file was produced within the size limit")
+    # Anything that is not mp3/m4a (webm, opus...) becomes an mp3 so it plays as music
+    if not path.lower().endswith((".mp3", ".m4a")) and shutil.which("ffmpeg"):
+        out = f"{prefix}_conv.mp3"
+        try:
+            subprocess.run([shutil.which("ffmpeg"), "-y", "-i", path, "-vn",
+                            "-c:a", "libmp3lame", "-q:a", "3", out],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=300)
+            os.remove(path)
+            path = out
+        except Exception as e:
+            print(f"ffmpeg convert failed: {e}")
     return path
 
 
 # ---------------------------------------------------------------
-# One call that tries every candidate until a song actually downloads
+# Finding the EXACT song: rank every candidate, then download the best
 # ---------------------------------------------------------------
+# Never wanted unless the person typed the word themselves
+HARD_BLOCK = re.compile(
+    r"\b(slowed|sped\s*up|speed\s*up|nightcore|8d|reverb|bass\s*boosted|mashup|karaoke|"
+    r"cover|chopped|screwed|tiktok\s*version)\b", re.I)
+# Allowed as a last resort, but ranked below the original
+SOFT_BAD = re.compile(
+    r"\b(remix|live|instrumental|acoustic|edit|version|extended|lofi|lo-fi|reprise|"
+    r"demo|snippet|preview|teaser|clip|shorts?)\b", re.I)
+_STOP = {"the", "a", "an", "by", "feat", "ft", "official", "audio", "song", "music", "and", "of"}
+
+
+def parse_query(q):
+    """'runaway by aurora' -> ('runaway', 'aurora'). Also 'artist - title' as ('title', 'artist')."""
+    m = re.match(r"^(?P<t>.+?)\s+by\s+(?P<a>.+)$", q, re.I)
+    if m:
+        return m.group("t").strip(), m.group("a").strip()
+    m = re.match(r"^(?P<a>.+?)\s+[-–—]\s+(?P<t>.+)$", q)
+    if m:
+        return m.group("t").strip(), m.group("a").strip()
+    return q, ""
+
+
+def _words(s):
+    return [w for w in re.findall(r"[a-z0-9']+", (s or "").lower())
+            if w not in _STOP and (len(w) > 1 or w.isdigit())]
+
+
+def _score(entry, q, title_q, artist_q):
+    etitle = (entry.get("title") or "").lower()
+    up = (entry.get("uploader") or entry.get("channel") or "").lower()
+    both = f"{etitle} {up}"
+    qlow = q.lower()
+    s = 0.0
+    tw, aw = _words(title_q), _words(artist_q)
+    if tw:
+        s += 4 * sum(w in etitle for w in tw) / len(tw)
+    if aw:
+        s += 3 * sum(w in both for w in aw) / len(aw)
+        if all(w in up for w in aw):
+            s += 2                                   # uploaded by the artist
+    if up.endswith("- topic"):
+        s += 3                                       # YouTube's own studio-audio channel
+    if "vevo" in up:
+        s += 1.5
+    if re.search(r"official\s+(audio|music|video|lyric)", etitle):
+        s += 1
+    if entry.get("channel_is_verified") or entry.get("uploader_verified"):
+        s += 1
+    for word in set(w.lower() for w in SOFT_BAD.findall(both)):
+        if word not in qlow:
+            s -= 3
+    dur = entry.get("duration") or 0
+    if dur:
+        if 100 <= dur <= 420:
+            s += 1
+        elif dur > 600 and "mix" not in qlow:
+            s -= 3
+    return s
+
+
 def _search(kind, q, n, src):
-    extra = {"cookiefile": COOKIES_FILE} if src == "youtube" and os.path.exists(COOKIES_FILE) else {}
-    found = _extract(f"{kind}{n}:{q}", extract_flat="in_playlist", **extra)
+    """(entries, error). Never raises, so one site being down does not stop the other."""
+    extra = {"socket_timeout": 12}
+    if src == "youtube" and os.path.exists(COOKIES_FILE):
+        extra["cookiefile"] = COOKIES_FILE
+    try:
+        found = _extract(f"{kind}{n}:{q}", extract_flat="in_playlist", **extra)
+    except MusicError as e:
+        return [], e
     entries = [e for e in ((found or {}).get("entries") or []) if e]
     for e in entries:
         e["_src"] = src
-    entries.sort(key=lambda e: -_relevance(e, q))
-    return entries
-
-
-def _candidates(q, errors):
-    """SoundCloud results first, then YouTube search as a safety net."""
-    try:
-        yield from _search("scsearch", q, SEARCH_RESULTS + 4, "soundcloud")
-    except MusicError as e:
-        errors.append(e)
-    if YOUTUBE_FALLBACK:
-        try:
-            yield from _search("ytsearch", f"{q} audio", 5, "youtube")
-        except MusicError as e:
-            errors.append(e)
+    return entries, None
 
 
 def fetch(query, prefix):
-    """Returns (info, file_path). A DRM-locked, private or broken result never ends the
-    search: the next result is tried, so far more songs are found."""
+    """Returns (info, file_path) for the best, original, full-length version.
+    SoundCloud and YouTube are searched at the same time; a DRM-locked, preview-only or
+    broken result never ends the search, the next best one is tried."""
     if yt_dlp is None:
         raise MusicError("generic", detail="yt-dlp is not installed")
     q = query.strip()
@@ -244,42 +312,60 @@ def fetch(query, prefix):
         info = find_track(q)                      # links keep the old, strict behaviour
         return info, download(info, prefix)
 
-    errors, seen = [], set()
-    tries = previews = 0
-    too_long = False
-    for entry in _candidates(q, errors):
-        if tries >= MAX_TRIES:
-            break
+    title_q, artist_q = parse_query(q)
+    plain = f"{title_q} {artist_q}".strip()
+    errors, entries = [], []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(_search, "scsearch", plain, SEARCH_RESULTS + 2, "soundcloud")]
+        if YOUTUBE_FALLBACK:
+            jobs.append(pool.submit(_search, "ytsearch", f"{plain} official audio", 6, "youtube"))
+        for j in jobs:
+            got, err = j.result()
+            entries += got
+            if err:
+                errors.append(err)
+
+    qlow = q.lower()
+    ranked, seen, previews, too_long = [], set(), 0, False
+    for entry in entries:
         url = entry.get("webpage_url") or entry.get("url")
+        text = f"{entry.get('title') or ''} {entry.get('uploader') or ''}"
         if not url or url in seen:
             continue
         seen.add(url)
-        src = entry.get("_src", "soundcloud")
+        bad = HARD_BLOCK.search(text)
+        if bad and bad.group(0).lower() not in qlow:
+            continue                              # slowed, sped up, nightcore, cover...
         dur = entry.get("duration") or 0
         if dur > MAX_SECONDS:
             too_long = True
             continue
-        if 0 < dur <= PREVIEW_SECONDS:
+        if 0 < dur < MIN_SONG_SECONDS:
             previews += 1
             continue
-        if src == "youtube" and 0 < dur < FULL_SONG_SECONDS:
-            continue                              # skip YouTube shorts and clips
+        ranked.append((_score(entry, q, title_q, artist_q), entry))
+    ranked.sort(key=lambda x: -x[0])              # stable: ties keep search order
+
+    tries = 0
+    for score, entry in ranked:
+        if tries >= MAX_TRIES:
+            break
         tries += 1
+        src = entry.get("_src", "soundcloud")
+        url = entry.get("webpage_url") or entry.get("url")
         try:
-            info = entry if dur else _extract(url)
+            info = entry if entry.get("duration") else _extract(url)
             if not info:
                 continue
-            d = info.get("duration") or 0
-            if d > MAX_SECONDS:
-                too_long = True
-                continue
-            if 0 < d <= PREVIEW_SECONDS:
-                previews += 1
-                continue
             info.setdefault("webpage_url", url)
-            return info, download(info, prefix, src=src)
+            path = download(info, prefix, src=src)
+            # A SoundCloud preview reports the full length but the file is only ~30 s
+            dur = info.get("duration") or 0
+            if dur > 90 and os.path.getsize(path) < dur * 6000:
+                raise MusicError("previews", detail="downloaded file is only a preview")
+            return info, path
         except MusicError as e:
-            print(f"Music: skipped one result ({src}, {e.kind}): {e.detail[:160]}")
+            print(f"Music: skipped one result ({src}, {e.kind}, score {score:.1f}): {e.detail[:160]}")
             errors.append(e)
             cleanup(prefix)
 
@@ -287,11 +373,11 @@ def fetch(query, prefix):
         raise MusicError("long")
     if previews and not tries:
         raise MusicError("previews")
-    real = [e for e in errors if e.kind not in ("drm", "missing")]
+    real = [e for e in errors if e.kind not in ("drm", "missing", "previews")]
     if real:
         raise real[0]
     if errors or tries:
-        raise MusicError("drm", detail="every result was locked or unavailable")
+        raise MusicError("drm", detail="every result was locked, a preview, or unavailable")
     raise MusicError("missing")
 
 

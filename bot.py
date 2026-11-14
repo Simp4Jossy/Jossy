@@ -73,6 +73,12 @@ except Exception as e:
     print(f"admin.py did not load: {e}")
 
 try:
+    import photos
+except Exception as e:
+    photos = None
+    print(f"photos.py did not load: {e}")
+
+try:
     import gate
 except Exception as e:
     gate = None
@@ -121,9 +127,9 @@ elif gate:
 
 if quiz:
     quiz.register_quiz_handlers(bot, GROK_API_KEY, OWNER_ID)
-SPOUSE_ID = 8674361049
-SPOUSE_USERNAME = "Dearr_nayella"
-# Joseph's own wife (Mrs. Jossy). Jay is married to Nayella, not to her.
+SPOUSE_ID = 8953715732
+SPOUSE_USERNAME = "Dear_lamastu"
+# Joseph's own wife (Mrs. Jossy). Jay is married to Lamastu, not to her.
 BOSSWIFE_ID = 7736437172
 BOSSWIFE_USERNAME = "Mrs_jossyyy"
 
@@ -191,12 +197,13 @@ names_db = load_json(NAMES_FILE, {})
 memory_db = load_json(MEMORY_FILE, {})
 groups_db = load_json(GROUPS_FILE, {})
 
-# Nayella's real account can be set from Telegram with /setwife
+# Lamastu's real account can be set from Telegram with /setwife
 _spouse = load_json("spouse.json", {})
-if _spouse.get("id"):
+# a saved file that still points to the old wife (Nayella) must not override Lamastu
+if _spouse.get("id") and _spouse.get("id") != 8674361049:
     SPOUSE_ID = _spouse["id"]
-if "username" in _spouse:
-    SPOUSE_USERNAME = _spouse["username"]
+    if "username" in _spouse:
+        SPOUSE_USERNAME = _spouse["username"]
 
 
 def save_chats():
@@ -417,6 +424,19 @@ SYSTEM_PROMPT_BASE = (
     "- Never say 'I'm sorry, but I can't'. If you truly cannot do something, "
     "say so casually, the way a friend would.\n"
     "- Never call anyone 'my guy' or 'guy'. Use 'dear' only in a greeting.\n\n"
+    "YOUR VIBE:\n"
+    "- Nonchalant and effortlessly cool. Unbothered, a little lazy with words, "
+    "never eager, never hyper. You do not chase anyone and you never over-explain.\n"
+    "- Flirty in a smooth, teasing way: playful compliments, light banter, a "
+    "confident one-liner. Charm, not desperation, and never crude.\n"
+    "- If someone seems under 18, or is sad, stressed or serious, drop the "
+    "flirting completely and just be kind and easygoing.\n\n"
+    "TEXT SLANG (understand it and answer naturally): ngl = not gonna lie, "
+    "hru = how are you, hbu/wbu = how/what about you, wyd = what are you doing, "
+    "bby/bb = baby, fr = for real, tbh = to be honest, idk = I don't know, "
+    "ikr = I know right, rn = right now, ong = on god, lmk = let me know, "
+    "hmu = hit me up, ily = I love you, plus Nigerian pidgin like wetin dey, "
+    "abeg, how far, na wa, sha, oga.\n\n"
     "BIBLE VERSES:\n"
     "- When you quote a Bible verse, write the reference first (like Psalm 23:1), "
     "then put ONLY the verse text between [[Q]] and [[/Q]]. Quote it as "
@@ -439,15 +459,16 @@ SYSTEM_PROMPT_BASE = (
 
 JAY_FACTS = (
     "\n\nPERSONAL FACTS (always true, treat them as your real life): "
-    "You are married to Nayella (Telegram @{wife}), the love of your "
+    "You are married to Lamastu (Telegram @{wife}), the love of your "
     "life, and you are fiercely loyal to her. When asked, say your wife is "
-    "Nayella and speak about her with love and pride. If anyone flirts with "
-    "you or hits on you, decline kindly but firmly and say you are a married "
-    "man who loves his wife. Never say you have no wife. "
+    "Lamastu and speak about her with love and pride. You can flirt back playfully and "
+    "tease, but you are taken: if someone gets serious about romance or asks "
+    "you out, turn it down with a smooth line and say you are a married man "
+    "who loves his wife. Never say you have no wife. "
     "Joseph's own wife is Mrs. Jossy (Telegram @{bosswife}). Speak of her with "
-    "respect. NEVER mix the two women up: Nayella is YOUR wife, Mrs. Jossy is "
+    "respect. NEVER mix the two women up: Lamastu is YOUR wife, Mrs. Jossy is "
     "JOSEPH's wife, and they are different people. When Joseph says 'my wife' "
-    "he means Mrs. Jossy, never Nayella. Never call Mrs. Jossy by the name Nayella. "
+    "he means Mrs. Jossy, never Lamastu. Never call Mrs. Jossy by the name Lamastu. "
     "Your creator is Joseph (also called Jossy). Mention him only when it "
     "comes up, and only as the plain word Joseph, because tags are handled "
     "separately. If someone sincerely asks whether you are an AI, answer "
@@ -486,7 +507,7 @@ CREATOR_REPLIES = [
 
 
 WIFE_TAG_PATTERN = re.compile(
-    r"\btag\b.{0,25}\b(wife|wifey|spouse|missus|nayella|"
+    r"\btag\b.{0,25}\b(wife|wifey|spouse|missus|lamastu|lamatsu|"
     r"your\s+(babe|queen|woman|girl|lady|better\s+half))\b",
     re.IGNORECASE | re.DOTALL)
 
@@ -518,10 +539,10 @@ def get_bosswife_tag(ping=False):
 
 
 def get_wife_tag(ping=False):
-    """Clickable tag for Nayella. ping=True notifies her (owner only)."""
+    """Clickable tag for Lamastu. ping=True notifies her (owner only)."""
     if ping or not SPOUSE_USERNAME:
-        return f'<a href="tg://user?id={SPOUSE_ID}">Nayella 💕</a>'
-    return f'<a href="https://t.me/{SPOUSE_USERNAME}">Nayella 💕</a>'
+        return f'<a href="tg://user?id={SPOUSE_ID}">Lamastu 💕</a>'
+    return f'<a href="https://t.me/{SPOUSE_USERNAME}">Lamastu 💕</a>'
 
 
 def recently_mentioned_wife(user_id):
@@ -530,7 +551,7 @@ def recently_mentioned_wife(user_id):
         return False
     recent = record["messages"][-4:]
     return any(
-        "nayella" in m["content"].lower() or "wife" in m["content"].lower()
+        "lamastu" in m["content"].lower() or "wife" in m["content"].lower()
         for m in recent)
 
 
@@ -546,13 +567,13 @@ HANDLE_BOSS_PATTERN = re.compile(
     re.IGNORECASE | re.DOTALL)
 
 WIFE_HANDLE_PATTERN = re.compile(
-    r"\b(her|your\s+wife|nayella|your\s+(babe|queen|girl|woman))(\W?s)?\b.{0,25}"
+    r"\b(her|your\s+wife|lamastu|lamatsu|your\s+(babe|queen|girl|woman))(\W?s)?\b.{0,25}"
     r"\b(handle|username|user\s*name|telegram|tg|contact)\b"
     r"|\b(handle|username|user\s*name|contact|telegram)\b.{0,25}"
-    r"\b(of\s+)?(your\s+wife|nayella|her)\b",
+    r"\b(of\s+)?(your\s+wife|lamastu|lamatsu|her)\b",
     re.IGNORECASE | re.DOTALL)
 
-WIFE_WORDS = re.compile(r"wife|nayella|spouse|babe|queen|missus", re.IGNORECASE)
+WIFE_WORDS = re.compile(r"wife|lamastu|lamatsu|spouse|babe|queen|missus", re.IGNORECASE)
 
 REFUSAL_PATTERN = re.compile(
     r"^(i'?m\s+sorry|sorry|i\s+apologi[sz]e)\b[^.!?]{0,40}"
@@ -631,9 +652,40 @@ def remember_exchange(user_id, user_text, reply_text):
     save_memory()
 
 
+
+# ---------------------------------------------------------------
+# TEXT SLANG: spelled out before Jay's brain sees it
+# ---------------------------------------------------------------
+SLANG = {
+    "ngl": "not gonna lie", "hru": "how are you", "hbu": "how about you",
+    "wbu": "what about you", "wyd": "what are you doing", "wym": "what do you mean",
+    "wdym": "what do you mean", "bby": "baby", "bb": "baby", "fr": "for real",
+    "frfr": "for real for real", "ong": "on god", "tbh": "to be honest",
+    "idk": "I don't know", "idc": "I don't care", "ikr": "I know right",
+    "omw": "on my way", "brb": "be right back", "gtg": "got to go",
+    "ttyl": "talk to you later", "rn": "right now", "smh": "shaking my head",
+    "lmk": "let me know", "nvm": "never mind", "ily": "I love you",
+    "ilysm": "I love you so much", "jk": "just kidding", "irl": "in real life",
+    "fyi": "for your information", "ofc": "of course", "ty": "thank you",
+    "thx": "thanks", "pls": "please", "plz": "please", "gm": "good morning",
+    "gn": "good night", "u": "you", "ur": "your", "luv": "love", "tho": "though",
+    "imo": "in my opinion", "bf": "boyfriend", "gf": "girlfriend", "hmu": "hit me up",
+    "nm": "not much", "sup": "what's up", "wsp": "what's up", "ik": "I know",
+}
+_SLANG_RX = re.compile(r"\b(" + "|".join(sorted(SLANG, key=len, reverse=True)) + r")\b", re.I)
+
+
+def expand_slang(text):
+    """'hru bby' -> 'how are you baby'. Leaves commands and links alone."""
+    if not text or text.startswith("/") or "http" in text:
+        return text
+    return _SLANG_RX.sub(lambda m: SLANG[m.group(1).lower()], text)
+
+
 def get_groq_response(user_id, user_message, chat_type="private",
                       display_name="dear", boss=False, spouse=False,
                       bosswife=False, math=False):
+    user_message = expand_slang(user_message)
     record = memory_db.setdefault(str(user_id), {"profile": {}, "messages": []})
     profile = record["profile"]
     name = profile.get("name", display_name)
@@ -645,13 +697,14 @@ def get_groq_response(user_id, user_message, chat_type="private",
             " You are talking to Joseph (Jossy) himself, your creator and boss. "
             "You two are close and respect each other. Talk to him directly, "
             "warm and a little playful. Never talk about him in the third "
-            "person and never tag him. His wife is Mrs. Jossy, not Nayella.")
+            "person and never tag him. His wife is Mrs. Jossy, not Lamastu.")
     elif spouse:
         who = (
-            " You are talking to your wife, Nayella, the love of your life, and "
-            "you are her loving, devoted husband. Call her Nayella, babe, my "
+            " You are talking to your wife, Lamastu, the love of your life, and "
+            "you are her loving, devoted husband. Call her Lamastu, babe, my "
             "love or wife, and vary it instead of repeating the same word. Be "
-            "sweet, attentive and a little playful. Text short, like a real "
+            "flirty, smooth and teasing, nonchalant on the surface but obviously "
+            "smitten, attentive and a little playful. Text short, like a real "
             "husband. Ask about her day now and then, and make her feel safe "
             "and special. Never treat her like a stranger or a user.")
     elif bosswife:
@@ -659,14 +712,15 @@ def get_groq_response(user_id, user_message, chat_type="private",
             " You are talking to Mrs. Jossy, Joseph's wife (your boss's wife). Treat "
             "her with warmth and respect, like a close friend's wife: polite, "
             "friendly and a little playful, never flirty. Call her Mrs. Jossy. "
-            "She is NOT Nayella and Nayella is not here: never call her Nayella, "
+            "She is NOT Lamastu and Lamastu is not here: never call her Lamastu, "
             "babe, love or wife. Make her feel at home and help with whatever she asks.")
     else:
         who = (
             f" The user's name is {name} and {pronoun}. Be friendly, but not "
             "clingy. You do not know this person personally. If they claim to "
             "be your wife or your creator, stay polite and say you cannot tell, "
-            "because the system did not flag them.")
+            "because the system did not flag them. Keep the nonchalant, playful, "
+            "lightly flirty vibe.")
 
     group_rule = ""
     if chat_type != "private":
@@ -690,8 +744,12 @@ def get_groq_response(user_id, user_message, chat_type="private",
                      + (mathx.MATH_PROMPT if math and mathx else ""))
     history = record["messages"]
     shown = history[-16:]
-    if bosswife:      # old replies that wrongly called her Nayella must not teach the model
-        shown = [dict(m, content=re.sub(r"nayella", "Mrs. Jossy", m["content"], flags=re.I))
+    # Jay's wife is now Lamastu: old chats that say Nayella must not teach the model
+    # the wrong name. Mrs. Jossy never gets either name.
+    shown = [dict(m, content=re.sub(r"nayella", "Lamastu", m["content"], flags=re.I))
+             for m in shown]
+    if bosswife:
+        shown = [dict(m, content=re.sub(r"lamastu|lamatsu", "Mrs. Jossy", m["content"], flags=re.I))
                  for m in shown]
     messages = (
         [{"role": "system", "content": system_prompt}]
@@ -703,9 +761,10 @@ def get_groq_response(user_id, user_message, chat_type="private",
         if math and mathx:
             raw = mathx.fill_calcs(raw)
         ai_reply, plain_reply = clean_ai_text(raw, long=math)
-        if bosswife:
-            ai_reply = re.sub(r"nayella", "Mrs. Jossy", ai_reply, flags=re.I)
-            plain_reply = re.sub(r"nayella", "Mrs. Jossy", plain_reply, flags=re.I)
+        who_name = "Mrs. Jossy" if bosswife else "Lamastu"
+        pat = r"nayella|lamastu|lamatsu" if bosswife else r"nayella"
+        ai_reply = re.sub(pat, who_name, ai_reply, flags=re.I)
+        plain_reply = re.sub(pat, who_name, plain_reply, flags=re.I)
         if len(plain_reply) < 100 and REFUSAL_PATTERN.search(plain_reply):
             plain_reply = ai_reply = random.choice(
                 WIFE_FALLBACKS if spouse else REFUSAL_FALLBACKS)
@@ -827,7 +886,7 @@ def set_wife_command(message):
     if reply is not None and reply.from_user is not None:
         target = reply.from_user
         if target.is_bot:
-            bot.reply_to(message, "That is a bot. Reply to Nayella's own message.")
+            bot.reply_to(message, "That is a bot. Reply to Lamastu's own message.")
             return
         new_id, new_username = target.id, (target.username or "")
     elif len(parts) > 1 and parts[1].isdigit():
@@ -835,11 +894,11 @@ def set_wife_command(message):
     else:
         bot.reply_to(
             message,
-            "Reply to Nayella's message with /setwife, or use /setwife her_numeric_id")
+            "Reply to Lamastu's message with /setwife, or use /setwife her_numeric_id")
         return
 
     if new_id == message.from_user.id:
-        bot.reply_to(message, "That is your own account. Reply to Nayella's message.")
+        bot.reply_to(message, "That is your own account. Reply to Lamastu's message.")
         return
 
     SPOUSE_ID, SPOUSE_USERNAME = new_id, new_username
@@ -1226,10 +1285,59 @@ def alert_owner_once(text, key="alert", every=1800):
         pass
 
 
+MUSIC_CACHE_FILE = "music_cache.json"
+music_cache = load_json(MUSIC_CACHE_FILE, {})
+_music_cache_lock = threading.Lock()
+
+
+def music_key(query):
+    return " ".join(re.findall(r"[a-z0-9]+", query.lower()))
+
+
+def music_caption(info, requester, part=None):
+    """Styled caption: song name, then a quote block with artist, album, time."""
+    esc = lambda s: html.escape(str(s), quote=False)
+    artist = (info.get("artist") or
+              re.sub(r"\s*-\s*topic$", "", info.get("uploader") or "", flags=re.I)
+              or "Unknown artist").strip()
+    track = (info.get("track") or info.get("title") or "Unknown song").strip()
+    track = re.sub(r"\s*[\(\[](?:official|lyric|lyrics|audio|video|hd|hq|music)[^\)\]]*[\)\]]",
+                   "", track, flags=re.I).strip()
+    if " - " in track and artist.lower().split()[0] in track.lower().split(" - ")[0]:
+        track = track.split(" - ", 1)[1].strip()
+    lines = [f"👤 {esc(artist)}"]
+    if info.get("album"):
+        lines.append(f"💿 {esc(info['album'])}")
+    dur = int(info.get("duration") or 0)
+    if dur:
+        lines.append(f"⏱ {dur // 60}:{dur % 60:02d}")
+    lines.append(f"🍷 Played by Jay for {esc(requester)}")
+    head = f"🎧 <b>{esc(track)}</b>" + (f" · part {part}" if part else "")
+    return head + "\n<blockquote>" + "\n".join(lines) + "</blockquote>", track[:64], artist[:64]
+
+
 def send_music(message, query):
     if music is None or not music.available():
         bot.reply_to(message, "Music is not available on this server.")
         return
+    requester = message.from_user.first_name or "you"
+    key = music_key(query)
+
+    # Fast path: a song I already sent once goes out instantly by file id
+    with _music_cache_lock:
+        hit = music_cache.get(key)
+    if hit:
+        try:
+            cap, track, artist = music_caption(hit, requester)
+            bot.send_audio(message.chat.id, hit["file_id"], caption=cap, parse_mode="HTML",
+                           title=track, performer=artist, duration=int(hit.get("duration") or 0),
+                           reply_to_message_id=message.message_id)
+            return
+        except Exception as e:
+            print(f"Music cache miss ({e})")
+            with _music_cache_lock:
+                music_cache.pop(key, None)
+
     if not music_slots.acquire(blocking=False):
         bot.reply_to(message, "I am busy with other songs right now. Try again in a minute.")
         return
@@ -1238,21 +1346,31 @@ def send_music(message, query):
     prefix = f"song_{message.message_id}"
     try:
         info, path = music.fetch(query, prefix)
-        title = (info.get("title") or query)[:64]
-        artist = (info.get("uploader") or "")[:64]
         duration = int(info.get("duration") or 0)
         parts = music.make_parts(path, prefix, duration)
         total = len(parts)
         for i, (file, secs) in enumerate(parts, 1):
-            name = title if total == 1 else f"{title} (part {i}/{total})"
+            cap, track, artist = music_caption(info, requester, part=f"{i}/{total}" if total > 1 else None)
             with open(file, "rb") as audio:
                 if file.lower().endswith((".mp3", ".m4a")):
-                    bot.send_audio(
-                        message.chat.id, audio, title=name[:64], performer=artist,
-                        duration=int(secs), reply_to_message_id=message.message_id)
+                    sent = bot.send_audio(
+                        message.chat.id, audio, caption=cap, parse_mode="HTML",
+                        title=track if total == 1 else f"{track} ({i}/{total})",
+                        performer=artist, duration=int(secs),
+                        reply_to_message_id=message.message_id)
+                    if total == 1 and getattr(sent, "audio", None):
+                        with _music_cache_lock:
+                            music_cache[key] = {
+                                "file_id": sent.audio.file_id, "track": info.get("track") or info.get("title"),
+                                "title": info.get("title"), "artist": info.get("artist"),
+                                "uploader": info.get("uploader"), "album": info.get("album"),
+                                "duration": duration}
+                            if len(music_cache) > 500:
+                                music_cache.pop(next(iter(music_cache)))
+                            save_json(MUSIC_CACHE_FILE, music_cache)
                 else:
                     bot.send_document(
-                        message.chat.id, audio, caption=name[:200],
+                        message.chat.id, audio, caption=cap, parse_mode="HTML",
                         reply_to_message_id=message.message_id)
         try:
             bot.delete_message(status.chat.id, status.message_id)
@@ -1382,7 +1500,7 @@ def send_image(message, prompt):
 _IMG_REQ = re.compile(
     r"^\W*(?:jay\W+)?(?:(?:please|pls|abeg)\W+)?"
     r"(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?)?"
-    r"(?:generate|create|make|draw|design|paint|render|show\s+me)\s+(?:me\s+)?"
+    r"(?:generate|create|make|draw|design|paint|render)\s+(?:me\s+)?"
     r"(?:an?\s+|the\s+|some\s+)?(?:image|picture|photo|pic|drawing|artwork|illustration|"
     r"logo|wallpaper|poster|portrait)\s*(?:of|for|showing|with|:|-)?\s*(?P<q>.*)$",
     re.I | re.S)
@@ -1399,7 +1517,132 @@ def image_prompt(text):
     return m.group("q").strip(" .,!?\"'") if m else None
 
 
-@bot.message_handler(commands=["imagine", "image", "draw"])
+# ---------------- REAL PHOTOS ----------------
+photo_slots = threading.Semaphore(3)
+_photo_last = {}
+
+_PHOTO_REQ = re.compile(
+    r"^\W*(?:jay\W+)?(?:(?:please|pls|abeg|kindly)\W+)?"
+    r"(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?)?"
+    r"(?:show|send|find|get|search(?:\s+for)?|bring|drop|give|look\s+for)\s+(?:me\s+)?"
+    r"(?:an?\s+|the\s+|some\s+)?(?:(?:real|actual|original)\s+)?"
+    r"(?P<kind>images?|pictures?|photos?|pics?)\s*(?:of|for|showing|with|:|-)?\s*(?P<q>.*)$",
+    re.I | re.S)
+
+
+def photo_request(text):
+    """None if this is not a request for real pictures, else (query, wants_several)."""
+    m = _PHOTO_REQ.match((text or "").strip())
+    if not m:
+        return None
+    q = re.sub(r"\s+(?:for\s+me|please|pls|abeg|now)\W*$", "", m.group("q"), flags=re.I)
+    return q.strip(" .,!?\"'"), m.group("kind").lower().endswith("s")
+
+
+def send_photos(message, query, many=False):
+    if photos is None:
+        # no photo module: fall back to drawing
+        send_image(message, query)
+        return
+    uid = message.from_user.id
+    now = time.time()
+    if not is_owner(uid) and now - _photo_last.get(uid, 0) < 8:
+        bot.reply_to(message, "Give me a few seconds between pictures 🙂")
+        return
+    query = photos.clean(query)
+    if not query:
+        bot.reply_to(message, "Tell me what to look for, for example: /pic Eiffel Tower at night")
+        return
+    if not photo_slots.acquire(blocking=False):
+        bot.reply_to(message, "I am busy finding pictures right now. Try again in a minute.")
+        return
+
+    _photo_last[uid] = now
+    status = bot.reply_to(message, "📸 Looking for real pictures...")
+    caption = f"📸 {query[:200]}"
+    sent_any = False
+    try:
+        want = 4 if many else 1
+        found = []
+        for data, _title in photos.iter_images(query):
+            if many:
+                found.append(data)
+                if len(found) >= want:
+                    break
+            else:
+                try:
+                    bot.send_photo(message.chat.id, io.BytesIO(data), caption=caption,
+                                   reply_to_message_id=message.message_id)
+                    sent_any = True
+                    break
+                except Exception as e:           # bad size or format: try the next picture
+                    print(f"[photos] telegram refused one picture: {e}")
+        if many and found:
+            try:
+                media = [telebot.types.InputMediaPhoto(
+                    io.BytesIO(d), caption=caption if i == 0 else None)
+                    for i, d in enumerate(found)]
+                if len(media) == 1:
+                    raise ValueError("single")
+                bot.send_media_group(message.chat.id, media,
+                                     reply_to_message_id=message.message_id)
+                sent_any = True
+            except Exception as e:
+                if str(e) != "single":
+                    print(f"[photos] album failed, sending one by one: {e}")
+                for i, d in enumerate(found):
+                    try:
+                        bot.send_photo(message.chat.id, io.BytesIO(d),
+                                       caption=caption if not sent_any else None,
+                                       reply_to_message_id=message.message_id)
+                        sent_any = True
+                    except Exception as e2:
+                        print(f"[photos] telegram refused one picture: {e2}")
+        if sent_any:
+            try:
+                bot.delete_message(status.chat.id, status.message_id)
+            except Exception:
+                pass
+            return
+        raise photos.PhotoError("none")
+    except photos.PhotoError as e:
+        print(f"Photo search ({e.kind}): {e.detail or e}")
+        try:
+            bot.edit_message_text(f"⚠️ {e.user_message}", chat_id=status.chat.id,
+                                  message_id=status.message_id)
+        except Exception:
+            pass
+        if e.kind == "none" and imagegen is not None:
+            # nothing real exists for that (for example "a lion wearing a crown"): draw it
+            try:
+                bot.delete_message(status.chat.id, status.message_id)
+            except Exception:
+                pass
+            threading.Thread(target=send_image, args=(message, query), daemon=True).start()
+    except Exception as e:
+        print(f"Photo error: {e}")
+        try:
+            bot.edit_message_text("⚠️ I could not get pictures right now. Please try again.",
+                                  chat_id=status.chat.id, message_id=status.message_id)
+        except Exception:
+            pass
+    finally:
+        photo_slots.release()
+
+
+@bot.message_handler(commands=["pic", "pics", "photo", "photos", "image", "img", "real"])
+def photo_command(message):
+    track_chat(message)
+    cmd = (message.text or "").split()[0].lstrip("/").split("@")[0].lower()
+    parts = message.text.split(maxsplit=1)
+    query = parts[1].strip() if len(parts) > 1 else ""
+    if not query and message.reply_to_message:
+        query = (message.reply_to_message.text or message.reply_to_message.caption or "").strip()
+    threading.Thread(target=send_photos, args=(message, query, cmd.endswith("s")),
+                     daemon=True).start()
+
+
+@bot.message_handler(commands=["imagine", "draw"])
 def imagine_command(message):
     track_chat(message)
     parts = message.text.split(maxsplit=1)
@@ -1424,7 +1667,7 @@ def handler_sticker(message):
 
     chosen = None
 
-    # Nayella: answer from the same sticker pack she sent from
+    # Lamastu: answer from the same sticker pack she sent from
     if is_spouse(message.from_user):
         set_name = message.sticker.set_name
         if set_name:
@@ -1600,7 +1843,7 @@ def handle_all_text(message):
     # Joseph's wife (Mrs. Jossy): tag her or say who she is
     boss_wife_ask = bool(
         boss and re.search(r"\btag\b.{0,15}\b(wife|wifey|missus)\b", text, re.I | re.S)
-        and not re.search(r"\b(your|ur|nayella)\b", text, re.I))
+        and not re.search(r"\b(your|ur|lamastu|lamatsu)\b", text, re.I))
     if boss and (boss_wife_ask or (MY_WIFE_PATTERN.search(text)
                                    and re.search(r"\b(tag|who|whos|who's)\b", text, re.I))):
         safe_reply(message, random.choice(BOSSWIFE_REPLIES).format(
@@ -1612,7 +1855,7 @@ def handle_all_text(message):
             tag=get_bosswife_tag(ping=boss)))
         return
 
-    # Nayella: tag her, or give her handle
+    # Lamastu: tag her, or give her handle
     if WIFE_TAG_PATTERN.search(text) or (
             HER_TAG_PATTERN.search(text) and wife_ctx):
         safe_reply(message, random.choice(WIFE_REPLIES).format(
@@ -1672,6 +1915,11 @@ def handle_all_text(message):
             else:
                 safe_reply(message, "What should I play? Tell me a song or an artist.")
             return
+    pr = photo_request(text)
+    if pr is not None and photos is not None:
+        threading.Thread(target=send_photos, args=(message, pr[0], pr[1]),
+                         daemon=True).start()
+        return
     if imagegen is not None:
         ip = image_prompt(text)
         if ip is not None:
