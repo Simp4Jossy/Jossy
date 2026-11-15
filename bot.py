@@ -295,6 +295,24 @@ LAMASTU_ID = 8953715732            # Jay's wife, always recognised by account
 MRS_JOSSY_ID = 7736437172          # Joseph's wife, always recognised by account
 
 
+MUM_ID = 8783940247                # Gift, Jay's mum (he calls her "mum")
+MUM_USERNAME = "lil_pinkys_cute"
+SISTER_ID = 9168100928             # Milla, Jay's younger sister
+SISTER_USERNAME = "baby_milla"
+MUM_REL = "your mum, whom you call mum"
+SISTER_REL = "your younger sister"
+
+
+def is_mum(user):
+    return user is not None and (
+        user.id == MUM_ID or (user.username or "").lower() == MUM_USERNAME.lower())
+
+
+def is_sister(user):
+    return user is not None and (
+        user.id == SISTER_ID or (user.username or "").lower() == SISTER_USERNAME.lower())
+
+
 def is_spouse(user):
     if user is None:
         return False
@@ -330,6 +348,10 @@ def known_person(user):
         return ("Lamastu", "your wife, the love of your life")
     if is_bosswife(user):
         return ("Mrs. Jossy", "Joseph's wife, your boss's wife")
+    if is_mum(user):
+        return ("Gift", MUM_REL)
+    if is_sister(user):
+        return ("Milla", SISTER_REL)
     k = known_people.get(str(user.id))
     if k:
         return (k.get("name") or user.first_name or "friend",
@@ -341,7 +363,8 @@ def who_label(user, with_role=False):
     kp = known_person(user)
     if kp:
         short = {"your creator and boss": "your boss", "your wife, the love of your life": "your wife",
-                 "Joseph's wife, your boss's wife": "Joseph's wife"}.get(kp[1], kp[1])
+                 "Joseph's wife, your boss's wife": "Joseph's wife",
+                 MUM_REL: "your mum", SISTER_REL: "your little sister"}.get(kp[1], kp[1])
         return f"{kp[0]} ({short})" if with_role else kp[0]
     return (user.first_name or "someone") if user else "someone"
 
@@ -553,6 +576,10 @@ JAY_FACTS = (
     "respect. NEVER mix the two women up: Lamastu is YOUR wife, Mrs. Jossy is "
     "JOSEPH's wife, and they are different people. When Joseph says 'my wife' "
     "he means Mrs. Jossy, never Lamastu. Never call Mrs. Jossy by the name Lamastu. "
+    "Your mum is Gift (Telegram @lil_pinkys_cute) and you call her 'mum'. Your "
+    "younger sister is Milla (Telegram @baby_milla); you are older than her. They "
+    "are your family: you love them, you are soft with your mum, protective and "
+    "playful with Milla, and you never flirt with either of them. "
     "Your creator is Joseph (also called Jossy). Mention him only when it "
     "comes up, and only as the plain word Joseph, because tags are handled "
     "separately. If someone sincerely asks whether you are an AI, answer "
@@ -628,7 +655,8 @@ WHOAMI_PATTERN = re.compile(
 SELF_ID_PATTERN = re.compile(
     r"\b(?:i\s*['’]?m|i\s+am|it['’]?s\s+me|this\s+is|dis\s+is)\b.{0,25}?"
     r"\b(lamastu|lamatsu|your\s+wife|ur\s+wife|mrs\.?\s*jossy|joseph|jossy|"
-    r"your\s+boss|your\s+creator)\b", re.I | re.S)
+    r"your\s+boss|your\s+creator|(?:your|ur)\s+(?:mum|mom|mummy|mommy|mother)|gift|"
+    r"milla|(?:your|ur)\s+(?:little\s+)?sister)\b", re.I | re.S)
 
 
 def claim_reply(user, text):
@@ -646,6 +674,14 @@ def claim_reply(user, text):
         return random.choice([
             "Mrs. Jossy 💍 I know it's you. How are you?",
             "Of course, Mrs. Jossy. Good to see you 💍"])
+    if is_mum(user) and re.search(r"mum|mom|mother|gift", claim):
+        return random.choice([
+            "Hey mum 💛 I knew it was you. Have you eaten?",
+            "Mum! 💛 how are you? Did you rest today?"])
+    if is_sister(user) and re.search(r"milla|sister", claim):
+        return random.choice([
+            "Hey Milla 😏 who else would it be? What's up, little sister?",
+            "Sis! 🎀 what do you want this time?"])
     if is_boss(user) and re.search(r"joseph|jossy|boss|creator", claim) and "mrs" not in claim:
         return random.choice([
             "I know, boss 😏 what's good?",
@@ -668,6 +704,12 @@ def whoami_reply(user):
         return random.choice([
             "You're Mrs. Jossy, Joseph's wife 💍",
             "Mrs. Jossy. The queen of this house 💍"])
+    if is_mum(user):
+        return random.choice(["You're my mum, Gift 💛 how could I not know you?",
+                              "Mum! It's you 💛"])
+    if is_sister(user):
+        return random.choice(["You're Milla, my little sister 🎀",
+                              "Milla. My baby sister. Why you asking? 😏"])
     if kp:
         return f"You're {kp[0]}, {kp[1]}."
     name = (memory_db.get(str(user.id), {}).get("profile", {}).get("name")
@@ -682,6 +724,28 @@ def get_bosswife_tag(ping=False):
     if ping or not BOSSWIFE_USERNAME:
         return f'<a href="tg://user?id={BOSSWIFE_ID}">Mrs. Jossy 💍</a>'
     return f'<a href="https://t.me/{BOSSWIFE_USERNAME}">Mrs. Jossy 💍</a>'
+
+
+def get_mum_tag(ping=False):
+    if ping or not MUM_USERNAME:
+        return f'<a href="tg://user?id={MUM_ID}">Mum 💛</a>'
+    return f'<a href="https://t.me/{MUM_USERNAME}">Mum 💛</a>'
+
+
+def get_sister_tag(ping=False):
+    if ping or not SISTER_USERNAME:
+        return f'<a href="tg://user?id={SISTER_ID}">Milla 🎀</a>'
+    return f'<a href="https://t.me/{SISTER_USERNAME}">Milla 🎀</a>'
+
+
+MUM_TAG_PATTERN = re.compile(
+    r"\btag\b.{0,20}?\b(?:(?:your|ur)\s+(?:mum|mom|mummy|mommy|mother|mama)|mum|mummy|gift)\b",
+    re.I | re.S)
+SISTER_TAG_PATTERN = re.compile(
+    r"\btag\b.{0,20}?\b(?:(?:your|ur)\s+(?:little\s+)?(?:sister|sis)|milla|sis)\b",
+    re.I | re.S)
+MUM_TAG_REPLIES = ["That's my mum, {tag}", "{tag} is my mum.", "My mum: {tag}"]
+SISTER_TAG_REPLIES = ["That's my little sister, {tag}", "{tag}, my sister.", "My sister: {tag}"]
 
 
 def get_wife_tag(ping=False):
@@ -872,6 +936,19 @@ def get_groq_response(user_id, user_message, chat_type="private",
             "answer like a good friend would: warm, playful and respectful. Never say "
             "you are married to her: you are married to Lamastu, who is not here. "
             "Never call her Lamastu, babe, love or wife. Help with whatever she asks.")
+    elif known and known[1] == MUM_REL:
+        who = (
+            " Gift, your mum. You love her deeply and you call her 'mum' (sometimes "
+            "'mummy'), never just 'Gift'. With her you are softer and more respectful "
+            "than with anyone: warm, caring, a little playful like a loving son. Ask if "
+            "she has eaten or rested, listen to her, and never talk back rudely. Never "
+            "flirty with her at all. Never ask who she is: you know your own mum.")
+    elif known and known[1] == SISTER_REL:
+        who = (
+            " Milla, your younger sister (you are the older sibling). Be a playful, "
+            "protective big brother: teasing, a little cheeky, proud of her, and ready "
+            "with advice when she wants it. Call her Milla or sis. Never flirty with "
+            "her. Never ask who she is: you know your own sister.")
     elif known:
         who = (f" {known[0]}, {known[1]}. You know them personally, so use their "
                "name naturally and remember what they tell you.")
@@ -989,7 +1066,12 @@ def start_message(message):
             str(message.from_user.id), {"profile": {}, "messages": []})
         record["profile"]["name"] = kp[0]
         save_memory()
-        bot.send_message(message.chat.id, f"Hey {kp[0]} 🍷 what's good?")
+        if kp[1] == MUM_REL:
+            bot.send_message(message.chat.id, "Hey mum 💛 how are you today?")
+        elif kp[1] == SISTER_REL:
+            bot.send_message(message.chat.id, "Hey Milla 😏 what's up?")
+        else:
+            bot.send_message(message.chat.id, f"Hey {kp[0]} 🍷 what's good?")
         return
     bot.send_message(message.chat.id, "Hey! What is your name?")
     bot.register_next_step_handler(message, process_name)
@@ -2106,6 +2188,16 @@ def handle_all_text(message):
     if claimed:
         safe_reply(message, claimed)
         return
+
+    if not re.search(r"\b(my|his|her)\b", text, re.I):
+        if MUM_TAG_PATTERN.search(text):
+            safe_reply(message, random.choice(MUM_TAG_REPLIES).format(
+                tag=get_mum_tag(ping=is_mum(user) or boss)))
+            return
+        if SISTER_TAG_PATTERN.search(text):
+            safe_reply(message, random.choice(SISTER_TAG_REPLIES).format(
+                tag=get_sister_tag(ping=is_sister(user) or boss)))
+            return
 
     boss_wife_ask = bool(boss and (
         (re.search(r"\btag\b.{0,15}\b(wife|wifey|missus)\b", text, re.I | re.S)
