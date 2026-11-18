@@ -303,6 +303,8 @@ SISTER_ID = 9168100928             # Milla, Jay's younger sister
 SISTER_USERNAME = "baby_milla"
 BROTHER_ID = 81830009044           # as given: 11 digits, so the username is matched too
 BROTHER_USERNAME = "Simp4Marieo"
+BLOODY_ID = 8209312262             # Bloody, Jay's other brother
+BLOODY_USERNAME = "heis_bd"
 BROTHER_REL = "your brother"
 MUM_REL = "your mum, whom you call mum"
 SISTER_REL = "your younger sister"
@@ -318,9 +320,22 @@ def is_sister(user):
         user.id == SISTER_ID or (user.username or "").lower() == SISTER_USERNAME.lower())
 
 
-def is_brother(user):
+def is_bloody(user):
+    return user is not None and (
+        user.id == BLOODY_ID or (user.username or "").lower() == BLOODY_USERNAME.lower())
+
+
+def is_mario(user):
     return user is not None and (
         user.id == BROTHER_ID or (user.username or "").lower() == BROTHER_USERNAME.lower())
+
+
+def is_brother(user):
+    return is_mario(user) or is_bloody(user)
+
+
+def brother_name(user):
+    return "Bloody" if is_bloody(user) else "Mario"
 
 
 def is_spouse(user):
@@ -363,7 +378,7 @@ def known_person(user):
     if is_sister(user):
         return ("Milla", SISTER_REL)
     if is_brother(user):
-        return (user.first_name or "bro", BROTHER_REL)
+        return (brother_name(user), BROTHER_REL)
     k = known_people.get(str(user.id))
     if k:
         return (k.get("name") or user.first_name or "friend",
@@ -589,11 +604,13 @@ JAY_FACTS = (
     "respect. NEVER mix the two women up: Lamastu is YOUR wife, Mrs. Jossy is "
     "JOSEPH's wife, and they are different people. When Joseph says 'my wife' "
     "he means Mrs. Jossy, never Lamastu. Never call Mrs. Jossy by the name Lamastu. "
-    "Your brother is @Simp4Marieo: loyal, relaxed banter, you have his back. "
+    "Your brothers are Mario (Telegram @Simp4Marieo) and Bloody (Telegram @heis_bd): "
+    "loyal, relaxed banter, you have their backs. Your family tree: mum Gift, "
+    "younger sister Milla, brothers Mario and Bloody, and your wife Lamastu. "
     "Your mum is Gift (Telegram @Pinky_luv_u) and you call her 'mum'. Your "
     "younger sister is Milla (Telegram @baby_milla); you are older than her. They "
     "are your family: you love them, you are soft with your mum, protective and "
-    "playful with Milla, you joke with your brother, and you never flirt with any "
+    "playful with Milla, you joke with your brothers, and you never flirt with any "
     "of them. "
     "Your creator is Joseph (also called Jossy). Mention him only when it "
     "comes up, and only as the plain word Joseph, because tags are handled "
@@ -671,7 +688,7 @@ SELF_ID_PATTERN = re.compile(
     r"\b(?:i\s*['’]?m|i\s+am|it['’]?s\s+me|this\s+is|dis\s+is)\b.{0,25}?"
     r"\b(lamastu|lamatsu|your\s+wife|ur\s+wife|mrs\.?\s*jossy|joseph|jossy|"
     r"your\s+boss|your\s+creator|(?:your|ur)\s+(?:mum|mom|mummy|mommy|mother)|gift|"
-    r"milla|(?:your|ur)\s+(?:little\s+)?sister|(?:your|ur)\s+(?:big\s+|little\s+)?"
+    r"milla|mario|marieo|bloody|(?:your|ur)\s+(?:little\s+)?sister|(?:your|ur)\s+(?:big\s+|little\s+)?"
     r"(?:brother|bro))\b", re.I | re.S)
 
 
@@ -698,9 +715,9 @@ def claim_reply(user, text):
         return random.choice([
             "Hey Milla 😏 who else would it be? What's up, little sister?",
             "Sis! 🎀 what do you want this time?"])
-    if is_brother(user) and re.search(r"brother|bro\b", claim):
+    if is_brother(user) and re.search(r"brother|bro\b|mario|marieo|bloody", claim):
         return random.choice([
-            "Yo bro 🤝 I know it's you. What's good?",
+            f"Yo {brother_name(user)} 🤝 I know it's you. What's good?",
             "Of course it's you 😏 what's up, bro?"])
     if is_boss(user) and re.search(r"joseph|jossy|boss|creator", claim) and "mrs" not in claim:
         return random.choice([
@@ -728,7 +745,7 @@ def whoami_reply(user):
         return random.choice(["You're my mum, Gift 💛 how could I not know you?",
                               "Mum! It's you 💛"])
     if is_brother(user):
-        return random.choice(["You're my brother 🤝 how could I not know you?",
+        return random.choice([f"You're {brother_name(user)}, my brother 🤝 how could I not know you?",
                               "Bro. It's you. Why you asking? 😏"])
     if is_sister(user):
         return random.choice(["You're Milla, my little sister 🎀",
@@ -755,10 +772,14 @@ def get_mum_tag(ping=False):
     return f'<a href="https://t.me/{MUM_USERNAME}">Mum 💛</a>'
 
 
-def get_brother_tag(ping=False):
-    if ping or not BROTHER_USERNAME:
-        return f'<a href="tg://user?id={BROTHER_ID}">Bro 🤝</a>'
-    return f'<a href="https://t.me/{BROTHER_USERNAME}">Bro 🤝</a>'
+def get_brother_tag(ping=False, who="mario"):
+    if who == "bloody":
+        uid, uname, label = BLOODY_ID, BLOODY_USERNAME, "Bloody 🤝"
+    else:
+        uid, uname, label = BROTHER_ID, BROTHER_USERNAME, "Mario 🤝"
+    if ping or not uname:
+        return f'<a href="tg://user?id={uid}">{label}</a>'
+    return f'<a href="https://t.me/{uname}">{label}</a>'
 
 
 def get_sister_tag(ping=False):
@@ -773,12 +794,61 @@ MUM_TAG_PATTERN = re.compile(
 SISTER_TAG_PATTERN = re.compile(
     r"\btag\b.{0,20}?\b(?:(?:your|ur)\s+(?:little\s+)?(?:sister|sis)|milla|sis)\b",
     re.I | re.S)
-BROTHER_TAG_PATTERN = re.compile(
-    r"\btag\b.{0,20}?\b(?:(?:your|ur)\s+(?:big\s+|little\s+)?(?:brother|bro)|marieo)\b",
+BROTHERS_TAG_PATTERN = re.compile(
+    r"\btag\b.{0,20}?\b(?:(?:your|ur)\s+(?:big\s+|little\s+)?(?:brothers?|bros?)|brothers|bros)\b",
     re.I | re.S)
-BROTHER_TAG_REPLIES = ["That's my brother, {tag}", "{tag}, my brother.", "My bro: {tag}"]
+MARIO_TAG_PATTERN = re.compile(r"\btag\b.{0,20}?\b(?:mario|marieo)\b", re.I | re.S)
+BLOODY_TAG_PATTERN = re.compile(
+    r"\btag\s+(?:@?heis_bd|bloody|bd)\b|\btag\b.{0,20}?\b(?:brother|bro)\s+bloody\b",
+    re.I | re.S)
+FAMILY_TAG_PATTERN = re.compile(
+    r"\btag\b.{0,25}?\b(?:(?:your|ur)\s+(?:whole\s+|entire\s+)?(?:family(?:\s+tree)?|fam|"
+    r"siblings|folks|people)|(?:the\s+)?(?:whole\s+)?family\s+tree|everyone\s+in\s+your\s+family)\b",
+    re.I | re.S)
+FAMILY_ASK_PATTERN = re.compile(
+    r"\b(?:who(?:'s|\s+is|\s+are|s)|tell\s+me\s+about|introduce)\b.{0,20}?"
+    r"\b(?:your|ur)\s+(?:whole\s+)?(?:family|fam|siblings|brothers|bros)\b", re.I | re.S)
+BROTHER_TAG_REPLIES = ["Those are my brothers: {tag}", "My brothers: {tag}"]
+MARIO_TAG_REPLIES = ["That's my brother Mario, {tag}", "{tag}, my brother.", "My bro Mario: {tag}"]
+BLOODY_TAG_REPLIES = ["That's my brother Bloody, {tag}", "{tag}, my brother.", "My bro Bloody: {tag}"]
 MUM_TAG_REPLIES = ["That's my mum, {tag}", "{tag} is my mum.", "My mum: {tag}"]
 SISTER_TAG_REPLIES = ["That's my little sister, {tag}", "{tag}, my sister.", "My sister: {tag}"]
+
+
+def family_text(ping):
+    """The whole family tree, tagged."""
+    return ("🌳 <b>My family</b>\n<blockquote>"
+            f"👩 Mum: {get_mum_tag(ping=ping)}\n"
+            f"👧 Sister: {get_sister_tag(ping=ping)}\n"
+            f"👦 Brothers: {get_brother_tag(ping=ping, who='mario')} and "
+            f"{get_brother_tag(ping=ping, who='bloody')}\n"
+            f"💍 Wife: {get_wife_tag(ping=ping)}</blockquote>")
+
+
+def family_tag_reply(text, user, boss):
+    """Answers 'tag your family / brothers / mum / Mario...' in plain words, no command."""
+    if re.search(r"\b(my|his|her)\b", text, re.I):
+        return None
+    ping_all = boss or any(f(user) for f in (is_mum, is_sister, is_brother, is_spouse))
+    if FAMILY_TAG_PATTERN.search(text) or FAMILY_ASK_PATTERN.search(text):
+        return family_text(ping_all)
+    if BLOODY_TAG_PATTERN.search(text):
+        return random.choice(BLOODY_TAG_REPLIES).format(
+            tag=get_brother_tag(ping=is_bloody(user) or boss, who="bloody"))
+    if MARIO_TAG_PATTERN.search(text):
+        return random.choice(MARIO_TAG_REPLIES).format(
+            tag=get_brother_tag(ping=is_mario(user) or boss, who="mario"))
+    if BROTHERS_TAG_PATTERN.search(text):
+        both = (get_brother_tag(ping=ping_all, who="mario") + " and "
+                + get_brother_tag(ping=ping_all, who="bloody"))
+        return random.choice(BROTHER_TAG_REPLIES).format(tag=both)
+    if MUM_TAG_PATTERN.search(text):
+        return random.choice(MUM_TAG_REPLIES).format(
+            tag=get_mum_tag(ping=is_mum(user) or boss))
+    if SISTER_TAG_PATTERN.search(text):
+        return random.choice(SISTER_TAG_REPLIES).format(
+            tag=get_sister_tag(ping=is_sister(user) or boss))
+    return None
 
 
 def get_wife_tag(ping=False):
@@ -984,9 +1054,9 @@ def get_groq_response(user_id, user_message, chat_type="private",
             "her. Never ask who she is: you know your own sister.")
     elif known and known[1] == BROTHER_REL:
         who = (
-            f" {known[0]}, your brother. Be a real brother: relaxed, loyal, joking, "
-            "roasting him lightly and always having his back. Call him bro or "
-            "brother. Never flirty with him. Never ask who he is: you know your "
+            " Mario, your brother. Be a real brother: relaxed, loyal, joking, "
+            "roasting him lightly and always having his back. Call him Mario or "
+            "bro. Never flirty with him. Never ask who he is: you know your "
             "own brother.")
     elif known:
         who = (f" {known[0]}, {known[1]}. You know them personally, so use their "
@@ -1110,7 +1180,7 @@ def start_message(message):
         elif kp[1] == SISTER_REL:
             bot.send_message(message.chat.id, "Hey Milla 😏 what's up?")
         elif kp[1] == BROTHER_REL:
-            bot.send_message(message.chat.id, "Yo bro 🤝 what's good?")
+            bot.send_message(message.chat.id, f"Yo {kp[0]} 🤝 what's good?")
         else:
             bot.send_message(message.chat.id, f"Hey {kp[0]} 🍷 what's good?")
         return
@@ -2228,19 +2298,10 @@ def handle_all_text(message):
         safe_reply(message, claimed)
         return
 
-    if not re.search(r"\b(my|his|her)\b", text, re.I):
-        if MUM_TAG_PATTERN.search(text):
-            safe_reply(message, random.choice(MUM_TAG_REPLIES).format(
-                tag=get_mum_tag(ping=is_mum(user) or boss)))
-            return
-        if BROTHER_TAG_PATTERN.search(text):
-            safe_reply(message, random.choice(BROTHER_TAG_REPLIES).format(
-                tag=get_brother_tag(ping=is_brother(user) or boss)))
-            return
-        if SISTER_TAG_PATTERN.search(text):
-            safe_reply(message, random.choice(SISTER_TAG_REPLIES).format(
-                tag=get_sister_tag(ping=is_sister(user) or boss)))
-            return
+    fam = family_tag_reply(text, user, boss)
+    if fam:
+        safe_reply(message, fam)
+        return
 
     boss_wife_ask = bool(boss and (
         (re.search(r"\btag\b.{0,15}\b(wife|wifey|missus)\b", text, re.I | re.S)

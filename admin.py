@@ -435,7 +435,6 @@ def register_admin_handlers(bot, after_antilink=None):
             return types.ChatPermissions(**flags)
         return types.ChatPermissions(**{k: v for k, v in flags.items() if k in params})
 
-    @bot.message_handler(commands=["lock"])
     def lock_group(message):
         if message.chat.type not in ("group", "supergroup"):
             bot.reply_to(message, "This command only works in groups.")
@@ -461,7 +460,6 @@ def register_admin_handlers(bot, after_antilink=None):
         say(message, "🔒 <b>Group locked</b>\n"
                      "<blockquote>Only admins can talk now. Send /unlock to open the chat again.</blockquote>")
 
-    @bot.message_handler(commands=["unlock"])
     def unlock_group(message):
         if message.chat.type not in ("group", "supergroup"):
             bot.reply_to(message, "This command only works in groups.")
@@ -485,6 +483,61 @@ def register_admin_handlers(bot, after_antilink=None):
             locks.pop(cid, None)
             save_locks(locks)
         say(message, "🔓 <b>Group unlocked</b>\n<blockquote>Everyone can chat again.</blockquote>")
+
+    @bot.message_handler(commands=["lock", "unlock"])
+    def lock_toggle(message):
+        """One command: /lock locks an open group and unlocks a locked one.
+        /lock on, /lock off and /lock status also work, and /unlock still does."""
+        if message.chat.type not in ("group", "supergroup"):
+            bot.reply_to(message, "This command only works in groups.")
+            return
+        parts = (message.text or "").split()
+        cmd = parts[0].lstrip("/").split("@")[0].lower()
+        arg = parts[1].lower() if len(parts) > 1 else ""
+        locked = str(message.chat.id) in load_locks()
+        if arg == "status":
+            say(message, "🔒 The group is locked." if locked else "🔓 The group is open.")
+        elif cmd == "unlock" or arg in ("off", "open", "unlock"):
+            unlock_group(message)
+        elif arg in ("on", "close", "lock"):
+            lock_group(message)
+        else:
+            (unlock_group if locked else lock_group)(message)
+
+    # ------------------------------------------------------------ /admins
+    @bot.message_handler(commands=["admins", "adminlist"])
+    def list_admins(message):
+        if message.chat.type not in ("group", "supergroup"):
+            bot.reply_to(message, "Use /admins inside a group.")
+            return
+        try:
+            members = bot.get_chat_administrators(message.chat.id)
+        except Exception as e:
+            fail(message, e, "see the admin list")
+            return
+        esc = lambda s: html.escape(str(s or ""), quote=False)
+        owner_line, lines, bots = None, [], 0
+        for m in members:
+            u = m.user
+            if u.is_bot:
+                bots += 1
+                continue
+            name = esc(u.first_name or "Unknown")
+            handle = f" @{esc(u.username)}" if u.username else ""
+            title = f" · {esc(m.custom_title)}" if getattr(m, "custom_title", None) else ""
+            if m.status == "creator":
+                owner_line = f"👑 {name}{handle}{title}"
+            else:
+                lines.append(f"• {name}{handle}{title}")
+        body = ([owner_line] if owner_line else []) + sorted(lines, key=str.lower)
+        text = body and "\n".join(body) or "No human admins found."
+        if len(text) > 3500:
+            text = text[:3500].rsplit("\n", 1)[0] + "\n…"
+        count = len(body)
+        extra = f" (+{bots} bot{'s' if bots != 1 else ''})" if bots else ""
+        title_chat = esc(message.chat.title or "this group")
+        say(message, f"👮 <b>Admins of {title_chat}</b> · {count}{extra}\n"
+                     f"<blockquote>{text}</blockquote>")
 
     # ------------------------------------------------------------ /link
     LINKS_FILE = "group_links.json"
