@@ -139,7 +139,6 @@ BOSSWIFE_USERNAME = "Mrs_jossyyy"
 NAME_PATTERN = re.compile(r"\b(jay|jossy)\b", re.IGNORECASE)
 BOT_INFO = None
 
-
 def get_bot_info():
     global BOT_INFO
     if BOT_INFO is None:
@@ -2289,7 +2288,16 @@ def handle_all_text(message):
     wife_ctx = (bool(WIFE_WORDS.search(text)) or boss
                 or recently_mentioned_wife(user.id))
 
-    # Joseph's wife (Mrs. Jossy): tag her or say who she is
+#real sticker on request (instead of letting the AI invent one)
+    if re.search(r"\b(drop|send|give|show|post)\b.{0,20}\bsticker", text, re.I) and sticker_list:
+        try:
+            bot.send_sticker(message.chat.id, random.choice(sticker_list),
+                             reply_to_message_id=message.message_id)
+        except Exception as e:
+            print(f"Sticker send error: {e}")
+        return
+
+# Joseph's wife (Mrs. Jossy): tag her or say who she is
     if WHOAMI_PATTERN.search(text):
         safe_reply(message, whoami_reply(user))
         return
