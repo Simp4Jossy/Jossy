@@ -1,8 +1,10 @@
-"""Group admin commands for Jay: /ban /unban /mute /unmute /promote + welcome message.
+"""Group admin commands for Jay: /ban /unban /mute /unmute /promote, anti-link,
+anti-forward (/antiforward /permit /unpermit /permitted), /lock, /link, /admins + welcome.
 
 Replies are short and friendly. Raw Telegram errors (like "Error code: 400") are
 written to the console only, never shown in the chat.
 """
+import os
 import re
 import html
 import json
@@ -15,6 +17,11 @@ try:
     import config
 except Exception:
     config = None
+
+try:
+    import roster
+except Exception:
+    roster = None
 
 OWNER_ID = (getattr(config, "OWNER_ID", 0) if config else 0) or 5569206259
 ADMIN_STATUSES = ("administrator", "creator")
@@ -281,6 +288,207 @@ def register_admin_handlers(bot, after_antilink=None):
             save_link_state()
         state = "ON ✅" if antilink_on(message.chat.id) else "OFF ❌"
         say(message, f"🔗 Anti-link is {state}. Use /antilink on or /antilink off.")
+
+    # ------------------------------------------------------------ anti-forward
+    # /antiforward on|off   ONLY the group owner can switch it
+    # /permit               let one person forward anyway (reply, @username or ID)
+    # /unpermit             take that away       /permitted   see the list
+    # Forwarded messages are deleted unless the sender is the group owner or on the permitted
+    # list. Admins are NOT exempt, and only the group owner decides who is permitted.
+    # It is OFF until the group owner turns it on.
+    FWD_FILE = "antiforward.json"
+    fwd_lock = threading.Lock()
+    fwd_warned = {}
+    FWD_TYPES = ["text", "photo", "video", "document", "animation", "audio", "voice", "sticker",
+                 "video_note", "poll", "contact", "location", "venue", "dice", "game"]
+
+    def load_fwd():
+        try:
+            with open(FWD_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    fwd = load_fwd()          # {"chat id": {"on": bool, "permitted": [user ids]}}
+
+    def save_fwd():
+        try:
+            text = json.dumps(fwd)
+            with open(FWD_FILE + ".tmp", "w") as f:
+                f.write(text)
+            os.replace(FWD_FILE + ".tmp", FWD_FILE)
+        except Exception as e:
+            print(f"[admin] anti-forward save error: {e}")
+
+    def fwd_cfg(chat_id):
+        return fwd.setdefault(str(chat_id), {"on": False, "permitted": []})
+
+    def is_forwarded(m):
+        if getattr(m, "is_automatic_forward", False):      # a linked channel's post: not a person
+            return False
+        return bool(getattr(m, "forward_origin", None) or getattr(m, "forward_date", None)
+                    or getattr(m, "forward_from", None) or getattr(m, "forward_from_chat", None)
+                    or getattr(m, "forward_sender_name", None))
+
+    def fwd_should_delete(message):
+        if message.chat.type not in ("group", "supergroup"):
+            return False
+        cfg = fwd.get(str(message.chat.id))
+        if not cfg or not cfg.get("on"):
+            return False
+        user = message.from_user
+        if message.sender_chat is not None or user is None or user.is_bot:
+            return False
+        if not is_forwarded(message):
+            return False
+        if OWNER_ID and user.id == OWNER_ID:
+            return False
+        if user.id in cfg.get("permitted", []):
+            return False
+        return not is_owner_cached(message.chat.id, user.id)       # only the group owner passes
+
+    owner_cache = {}          # (chat id, user id) -> (checked at, is the group owner)
+
+    def is_owner_cached(chat_id, user_id):
+        key = (chat_id, user_id)
+        hit = owner_cache.get(key)
+        if hit and time.time() - hit[0] < 300:
+            return hit[1]
+        try:
+            ok = bot.get_chat_member(chat_id, user_id).status == "creator"
+        except Exception:
+            return True          # if I can't tell, never delete the group owner's message
+        owner_cache[key] = (time.time(), ok)
+        return ok
+
+    def kill_forward(message):
+        try:
+            bot.delete_message(message.chat.id, message.message_id)
+        except Exception as e:
+            print(f"[admin] anti-forward could not delete: {e}")
+            now = time.time()
+            if now - fwd_warned.get(("rights", message.chat.id), 0) > 3600:
+                fwd_warned[("rights", message.chat.id)] = now
+                say(message, "⚠️ I need the “Delete messages” permission to block forwards.")
+            return
+        key = (message.chat.id, message.from_user.id)
+        if time.time() - fwd_warned.get(key, 0) < 30:
+            return
+        fwd_warned[key] = time.time()
+        try:
+            note = bot.send_message(
+                message.chat.id,
+                f"🚫 {tag(message.from_user.id, message.from_user.first_name)}, forwarding is off "
+                "in this group. Ask the group owner for permission.", parse_mode="HTML")
+            t = threading.Timer(8, lambda: bot.delete_message(note.chat.id, note.message_id))
+            t.daemon = True
+            t.start()
+        except Exception as e:
+            print(f"[admin] anti-forward warning failed: {e}")
+
+    @bot.message_handler(func=fwd_should_delete, content_types=FWD_TYPES)
+    def antiforward_message(message):
+        kill_forward(message)
+
+    def is_group_owner(chat_id, user_id):
+        try:
+            return bot.get_chat_member(chat_id, user_id).status == "creator"
+        except Exception:
+            return False
+
+    @bot.message_handler(commands=["antiforward"])
+    def antiforward_command(message):
+        if message.chat.type not in ("group", "supergroup"):
+            bot.reply_to(message, "This command only works in groups.")
+            return
+        parts = (message.text or "").split()
+        arg = parts[1].lower() if len(parts) > 1 else ""
+        if arg in ("on", "off"):
+            if message.sender_chat is not None or message.from_user.id == 1087968824:
+                say(message, "You're posting anonymously, so I can't tell you're the group owner. "
+                             "Turn off “Remain anonymous” in your admin settings and send it again.")
+                return
+            if not is_group_owner(message.chat.id, message.from_user.id):
+                say(message, "Only the group owner can turn anti-forward on or off.")
+                return
+            with fwd_lock:
+                fwd_cfg(message.chat.id)["on"] = (arg == "on")
+                save_fwd()
+            if arg == "on":
+                say(message, "🚫 <b>Anti-forward ON</b>\n<blockquote>Forwarded messages are deleted, "
+                             "even from admins. Only you and the people you /permit can forward.</blockquote>")
+            else:
+                say(message, "✅ <b>Anti-forward OFF</b>\n<blockquote>Everyone can forward again.</blockquote>")
+            return
+        if not allowed(message):
+            say(message, "Only group admins can see this.")
+            return
+        cfg = fwd_cfg(message.chat.id)
+        say(message, f"🚫 Anti-forward is {'ON ✅' if cfg['on'] else 'OFF ❌'}. "
+                     f"Permitted people: {len(cfg['permitted'])}.\n"
+                     "Only the group owner turns it on or off (/antiforward on or off) and "
+                     "decides who may forward (/permit).")
+
+    def manage_target(message):
+        """Only the group owner picks who may forward. Returns the user id, or None after replying."""
+        if message.chat.type not in ("group", "supergroup"):
+            bot.reply_to(message, "This command only works in groups.")
+            return None
+        if message.sender_chat is not None or message.from_user.id == 1087968824:
+            bot.reply_to(message, "You're posting anonymously, so I can't tell you're the group owner. "
+                                  "Turn off “Remain anonymous” and send it again.")
+            return None
+        if not is_group_owner(message.chat.id, message.from_user.id):
+            bot.reply_to(message, "Only the group owner can decide who may forward.")
+            return None
+        target = extract_user(message)
+        if not target:
+            bot.reply_to(message, "Reply to the person's message, or add their @username or ID.")
+            return None
+        return target
+
+    @bot.message_handler(commands=["permit"])
+    def permit_user(message):
+        target = manage_target(message)
+        if not target:
+            return
+        name, _status = lookup(message.chat.id, target)
+        with fwd_lock:
+            cfg = fwd_cfg(message.chat.id)
+            if target not in cfg["permitted"]:
+                cfg["permitted"].append(target)
+            save_fwd()
+        say(message, f"✅ {tag(target, name)} can forward in this group now.")
+
+    @bot.message_handler(commands=["unpermit"])
+    def unpermit_user(message):
+        target = manage_target(message)
+        if not target:
+            return
+        name, _status = lookup(message.chat.id, target)
+        with fwd_lock:
+            cfg = fwd_cfg(message.chat.id)
+            had = target in cfg["permitted"]
+            if had:
+                cfg["permitted"].remove(target)
+                save_fwd()
+        say(message, f"🚫 {tag(target, name)} can't forward here anymore." if had
+            else f"{tag(target, name)} wasn't on the permitted list.")
+
+    @bot.message_handler(commands=["permitted"])
+    def permitted_list(message):
+        if message.chat.type not in ("group", "supergroup"):
+            bot.reply_to(message, "This command only works in groups.")
+            return
+        if not allowed(message):
+            bot.reply_to(message, "Only the group owner or admins can see this.")
+            return
+        cfg = fwd_cfg(message.chat.id)
+        if not cfg["permitted"]:
+            say(message, "Nobody is on the permitted list. Use /permit on someone's message to add them.")
+            return
+        lines = [f"• {tag(uid, lookup(message.chat.id, uid)[0])}" for uid in cfg["permitted"][:40]]
+        say(message, "✅ <b>Allowed to forward</b>\n<blockquote>" + "\n".join(lines) + "</blockquote>")
 
     # The join gate (if given) is registered right after anti-link, so it also covers
     # the admin commands below.
@@ -621,10 +829,18 @@ def register_admin_handlers(bot, after_antilink=None):
             except Exception as e:
                 print(f"[admin] welcome error: {e}")
 
+    @bot.message_handler(content_types=["left_chat_member"])
+    def member_left(message):
+        if roster and message.chat.type in ("group", "supergroup") and message.left_chat_member:
+            roster.remove(message.chat.id, message.left_chat_member.id)
+
     @bot.message_handler(content_types=["new_chat_members"])
     def welcome_new_members(message):
         if message.chat.type not in ("group", "supergroup"):
             return
+        if roster:
+            for u in message.new_chat_members:
+                roster.add(message.chat.id, u)
         send_welcome(message.chat, message.new_chat_members)
 
     # Backup route: big groups hide "X joined" service messages, but if I'm an admin
@@ -640,7 +856,11 @@ def register_admin_handlers(bot, after_antilink=None):
             now_in = new.status == "member" or (
                 new.status == "restricted" and getattr(new, "is_member", False))
             if now_in and not was_in:
+                if roster:
+                    roster.add(update.chat.id, new.user)
                 send_welcome(update.chat, [new.user])
+            elif was_in and not now_in and roster:
+                roster.remove(update.chat.id, new.user.id)
     except AttributeError:
         print("[admin] this telebot version has no chat_member_handler; "
               "welcome works from join messages only.")

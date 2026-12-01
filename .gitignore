@@ -23,3 +23,12 @@ tt_*
 users.txt
 video_*
 .venv/
+.venv/
+*.swp
+*.bak
+.venv/
+*.swp
+*.bak
+.venv/
+*.swp
+*.bak
