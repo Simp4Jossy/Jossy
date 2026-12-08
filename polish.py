@@ -32,15 +32,22 @@ NOISE_OK = {"hi", "hey", "yo", "hm", "no", "ya", "ye", "hy", "ok", "oh", "ah", "
 NOISE_REPLIES = ["huh?", "lol", "say what?"]
 
 
-def is_noise(text):
-    """'p', 'wo', 'k', '??', '...': too little to answer. Ignore it."""
+def is_noise(text, asked=False):
+    """'p', 'wo', 'k', '??': too little to answer. Never true for numbers, other
+    scripts (Arabic, Chinese...) or an answer to a question Jay just asked."""
     t = " ".join((text or "").split())
-    letters = re.sub(r"[^A-Za-z]", "", t)
-    if not t or t.startswith("/") or len(t) > 6:
+    if asked or not t or t.startswith("/") or len(t) > 6:
         return False
-    if len(letters) <= 2 and letters.lower() not in NOISE_OK:
-        return True
-    return letters.lower() in {"wo", "wooo", "woo", "eh", "ehh", "uh", "umm", "um", "hmmm"} or not letters
+    if any(c.isdigit() for c in t):
+        return False
+    letters = "".join(c for c in t if c.isalpha())
+    if any(ord(c) > 0x24F for c in letters):        # not Latin: real words
+        return False
+    if not letters:
+        return bool(re.fullmatch(r"[\W_]+", t)) and not EMOJI_ONLY_RX.match(t)
+    low = letters.lower()
+    return (len(low) <= 2 and low not in NOISE_OK) or low in {
+        "wo", "woo", "wooo", "eh", "ehh", "uh", "umm", "um", "hmmm"}
 
 
 def closer_reply(last_assistant, text):
@@ -52,7 +59,8 @@ def closer_reply(last_assistant, text):
     t = " ".join((text or "").split())
     if not t or len(t) > 30 or t.startswith("/"):
         return False, None
-    if is_noise(t):
+    asked = (last_assistant or "").strip().endswith("?")
+    if is_noise(t, asked):
         return True, None                    # nothing to answer: stay quiet
     if "?" in t:
         return False, None
@@ -60,7 +68,6 @@ def closer_reply(last_assistant, text):
         return True, random.choice(NIGHT_REPLIES if NIGHT_RX.search(t) else BYE_REPLIES)
     if THANKS_RX.match(t):
         return True, random.choice(THANKS_REPLIES)
-    asked = (last_assistant or "").strip().endswith("?")
     if not asked and (ACK_RX.match(t) or EMOJI_ONLY_RX.match(t)):
         return True, None
     return False, None
@@ -74,9 +81,39 @@ LEAD_ADDRESS_RX = re.compile(
     rf"^(?:(?:hey|hi|yo|hello|okay|ok|aww+)[,!]?\s+)?{ADDRESS}\b[\s💛👑❤️]*[,!.:\-]*\s*", re.I)
 TRAIL_ADDRESS_RX = re.compile(rf"[,\s]+{ADDRESS}\b[\s💛👑❤️]*(?=[.!?]*$)", re.I)
 CARE_RX = re.compile(
-    r"\b(have|did|had)\s+you\s+(eaten|eat|rested|rest|slept|drunk|drank)\b|"
+    r"\b(have|did|had|do)\s+you\s+(?:\w+\s+){0,5}?(eaten|eat|rested|rest|slept|sleep|drunk|drank)\b|"
     r"\b(you|u)\s+(eaten|rested)\s+yet\b|"
-    r"\bhow(?:'s| is| was)\s+(?:your|the)\s+(?:day|evening|morning|night)\b", re.I)
+    r"\bhow(?:'s| is| was)\s+(?:your|the)\s+(?:day|evening|morning|night)\b|"
+    r"\b(something|anything|a bite)\s+to\s+eat\b", re.I)
+CARE_TOPIC_RX = re.compile(r"\b(tired|hungry|sleepy|exhausted|eat|ate|eaten|food|rest|sleep|busy|stress\w*)\b", re.I)
+EMOJI_RX = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u2764\uFE0F]+")
+VOCATIVE_RX = re.compile(rf"[,\s]*\b{ADDRESS}\b(?=\s*[!.?,]|\s*$)", re.I)
+
+
+def limit_emoji(text, keep=1):
+    """Keep only the first emoji group(s); extra ones look spammy."""
+    seen = []
+
+    def _sub(m):
+        seen.append(1)
+        return m.group(0) if len(seen) <= keep else ""
+    return re.sub(r"\s{2,}", " ", EMOJI_RX.sub(_sub, text)).strip()
+
+
+def one_address(text):
+    """'Sounds good, mum! Sure thing, mum!' -> keep only the first mum/dad."""
+    count = []
+
+    def _sub(m):
+        count.append(1)
+        return m.group(0) if len(count) == 1 else ""
+    return VOCATIVE_RX.sub(_sub, text)
+
+
+PROMISE_RX = re.compile(
+    r"\bI(?:'ll| will| shall)\s+(?:let|tell|pass|call|text|message|inform|remind)\b|"
+    r"\bI\s+(?:just\s+)?(?:finished|ate|had a|napped|woke up|got back|went to)\b|"
+    r"\bjust\s+(?:finished|had)\s+a\b", re.I)
 
 
 def _sentences(text):
@@ -99,11 +136,22 @@ def too_similar(text, recent, threshold=0.8):
     return False
 
 
-FAMILY_WORD_RX = re.compile(
-    r"\b(joseph|jossy|arianna|shayla|mario|bloody|mum|mummy|mom|dad|daddy|my (?:sister|brother|family))\b", re.I)
+_FAMILY_WORD_RX = re.compile(
+    r"\b(joseph|jossy|arianna|shayla|mum|mummy|mom|dad|daddy|my (?:sister|brother|family))\b", re.I)
+_FAMILY_CAPS_RX = re.compile(r"\b(Ella|Drey|Bloody)\b")
+FAMILY_NAME_RX = re.compile(r"\b(joseph|jossy|arianna|shayla)\b", re.I)
 
 
-def polish_reply(text, recent, family_ok=True):
+class _FamilyWords:
+    @staticmethod
+    def search(s):
+        return _FAMILY_WORD_RX.search(s or "") or _FAMILY_CAPS_RX.search(s or "")
+
+
+FAMILY_WORD_RX = _FamilyWords()
+
+
+def polish_reply(text, recent, family_ok=True, user_text=""):
     """Clean one raw AI reply. `recent` = Jay's own earlier replies, oldest first.
 
     - drops 'vibe' talk
@@ -123,11 +171,16 @@ def polish_reply(text, recent, family_ok=True):
         if not parts:
             return ""
 
+    # Jay lives inside the chat: no fake promises ("I'll tell Shayla") or fake meals/naps
+    if any(PROMISE_RX.search(p) for p in parts):
+        parts = [p for p in parts if not PROMISE_RX.search(p)] or ["noted"]
+
     keep = [p for p in parts if not VIBE_RX.search(p)]
     if keep:
         parts = keep
 
-    if CARE_RX.search(last10):               # already asked once, do not nag
+    # 'did you eat / rest?' only when they brought it up, and never twice
+    if CARE_RX.search(last10) or not CARE_TOPIC_RX.search(user_text or ""):
         keep = [p for p in parts if not CARE_RX.search(p)]
         if keep:
             parts = keep
@@ -139,4 +192,5 @@ def polish_reply(text, recent, family_ok=True):
     if ADDRESS_ANY_RX.search(last3):         # said mum/dad lately: drop it this time
         out = TRAIL_ADDRESS_RX.sub("", out)
         out = _cap(LEAD_ADDRESS_RX.sub("", out).strip()) or out
+    out = limit_emoji(one_address(out))
     return out.strip() or text
