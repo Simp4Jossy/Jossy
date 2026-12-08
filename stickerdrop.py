@@ -5,8 +5,8 @@ the configured timezone, never at night. The next drop time of every group is sa
 in sticker_next.json, so restarting the bot does not cause a burst of stickers.
 
 Stickers come ONLY from the owner's sticker packs: the ones saved with /addpack
-(reply to one of your stickers). If no pack is saved yet, stickers.py (sticker_list)
-is used. Stickers other people send in chats are never used.
+(reply to one of your stickers). If no pack is saved, Jay sends no stickers at all.
+Stickers other people send in chats are never used.
 
 Owner commands: /addpack, /delpack, /packs
 """
@@ -68,11 +68,16 @@ def _pack_ids(bot, name):
     return ids
 
 
-def _pool(bot, sticker_list):
+def pack_pool(bot):
+    """Every sticker in the saved packs (empty if none were added)."""
     pool = []
     for name in _load(PACKS_FILE, []):
         pool += _pack_ids(bot, name)
-    return pool or list(sticker_list or [])
+    return pool
+
+
+def _pool(bot, sticker_list=None):          # sticker_list is ignored: packs only
+    return pack_pool(bot)
 
 
 def _now_local(tz_name):
