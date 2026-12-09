@@ -2065,25 +2065,79 @@ def music_caption(info, requester, part=None):
     return head + "\n<blockquote>" + "\n".join(lines) + "</blockquote>", track[:64], artist[:64]
 
 
-LYRICS_OFF_FILE = "lyrics_off.json"
-lyrics_off = set(load_json(LYRICS_OFF_FILE, []))      # chats where lyrics are switched off
+# Lyrics are never sent on their own. They come only when someone asks: /lyrics, a reply
+# like "find the lyrics" to a song, or plain words like "lyrics for calm down by davido".
+def song_from_audio(aud):
+    """(title, artist, seconds) from a Telegram audio message."""
+    title = (getattr(aud, "title", "") or "").strip()
+    artist = (getattr(aud, "performer", "") or "").strip()
+    if not title and getattr(aud, "file_name", None):
+        title = re.sub(r"\.\w{2,4}$", "", aud.file_name).strip()
+    title = re.sub(r"\s*\(\d+/\d+\)\s*$", "", title)        # "(1/2)" from long songs sent in parts
+    if not artist and " - " in title:
+        artist, title = [x.strip() for x in title.split(" - ", 1)]
+    return title, artist, int(getattr(aud, "duration", 0) or 0)
 
 
-def send_lyrics(message, info, reply_to_id=None):
-    """Lyrics in a collapsible quote, right under the song. Silent if nothing is found."""
-    if lyrics is None or message.chat.id in lyrics_off:
+def send_lyrics_for(message, title, artist="", duration=0):
+    """Looks the lyrics up and pastes them as a reply to the person's message."""
+    if lyrics is None:
+        bot.reply_to(message, "Lyrics aren't set up on this server yet.")
         return
-    try:
-        _cap, track, artist = music_caption(info, "")
-        if artist.startswith("Unknown"):
-            artist = ""
-        text = lyrics.find(artist, track, int(info.get("duration") or 0))
-        if not text:
-            return
-        bot.send_message(message.chat.id, lyrics.format_message(track, artist, text),
-                         parse_mode="HTML", reply_to_message_id=reply_to_id or message.message_id)
-    except Exception as e:
-        print(f"Lyrics error: {e}")
+
+    def work():
+        try:
+            text = lyrics.find(artist, title, int(duration or 0))
+            if not text:
+                bot.reply_to(message, "Couldn't find the lyrics for that one. "
+                                      "Try /lyrics song by artist")
+                return
+            bot.send_message(message.chat.id, lyrics.format_message(title, artist, text),
+                             parse_mode="HTML", reply_to_message_id=message.message_id)
+        except Exception as e:
+            print(f"Lyrics error: {e}")
+    threading.Thread(target=work, daemon=True).start()
+
+
+_LY_LEAD = (r"^(?:jay[,!\s]+)?(?:(?:pls|please|abeg)\s+)?"
+            r"(?:(?:can|could)\s+(?:you|u)\s+)?")
+_LY_VERB = r"(?:find|get|send|show|paste|drop|post|fetch|give(?:\s+me)?|search(?:\s+for)?)"
+LYRICS_REPLY_RX = re.compile(
+    _LY_LEAD + rf"(?:{_LY_VERB}\s+)?(?:me\s+)?(?:the\s+|its\s+|his\s+|her\s+)?(?:lyrics?|words)"
+    r"(?:\s+(?:of|for)\s+(?:it|this|that))?(?:\s+(?:pls|please|abeg|too))?\W*$", re.I)
+FIND_ONLY_RX = re.compile(
+    _LY_LEAD + r"(?:find|search|get|fetch)(?:\s+(?:it|this|that|em|them|the\s+song))?"
+    r"(?:\s+(?:pls|please|abeg))?\W*$", re.I)
+LYRICS_ASK_RXS = [re.compile(p, re.I) for p in (
+    _LY_LEAD + rf"{_LY_VERB}\s+(?:me\s+)?(?:the\s+)?(?:song\s+)?lyrics?\s*(?:for|of|to|from)?\s*"
+    r"(?P<q>.{2,100}?)\W*$",
+    r"^(?:jay[,!\s]+)?(?:what(?:'s| is| are)\s+(?:the\s+)?)?lyrics?\s+(?:for|of|to)\s+(?P<q>.{2,100}?)\W*$",
+    _LY_LEAD + rf"{_LY_VERB}\s+(?:me\s+)?(?:the\s+)?(?P<q>.{{2,80}}?)\s+lyrics?\W*$",
+)]
+
+
+def lyrics_request(message, text):
+    """True if the message asked for lyrics (and the lookup was started)."""
+    t = " ".join((text or "").split())
+    if not t or len(t) > 140:
+        return False
+    rep = message.reply_to_message
+    aud = getattr(rep, "audio", None) if rep else None
+    if aud and (LYRICS_REPLY_RX.match(t) or FIND_ONLY_RX.match(t)):
+        title, artist, dur = song_from_audio(aud)
+        if not title:
+            bot.reply_to(message, "Can't tell which song that is. Try /lyrics song by artist")
+            return True
+        send_lyrics_for(message, title, artist, dur)
+        return True
+    for rx in LYRICS_ASK_RXS:
+        m = rx.match(t)
+        if m:
+            q = m.group("q").strip(" \"'“”‘’")
+            title, artist = music.parse_query(q) if music else (q, "")
+            send_lyrics_for(message, title, artist)
+            return True
+    return False
 
 
 YOUTUBE_RE = re.compile(r"(youtube\.com|youtu\.be)", re.IGNORECASE)
@@ -2138,7 +2192,6 @@ def _send_song(message, info, path, prefix, requester, key):
                 if len(music_cache) > 500:
                     music_cache.pop(next(iter(music_cache)))
                 save_json(MUSIC_CACHE_FILE, music_cache)
-    threading.Thread(target=send_lyrics, args=(message, info, first_id), daemon=True).start()
 
 
 def try_cached_song(message, query):
@@ -2153,8 +2206,6 @@ def try_cached_song(message, query):
         sent = bot.send_audio(message.chat.id, hit["file_id"], caption=cap, parse_mode="HTML",
                               title=track, performer=artist, duration=int(hit.get("duration") or 0),
                               reply_to_message_id=message.message_id)
-        threading.Thread(target=send_lyrics, args=(message, hit, sent.message_id),
-                         daemon=True).start()
         return True
     except Exception as e:
         print(f"Music cache miss ({e})")
@@ -2209,11 +2260,6 @@ def deliver_audio(message, query, prefix):
 
 def send_media(message, query, kind):
     """kind is 'audio' (/play) or 'video' (/yt)."""
-    try:
-        remember_exchange(message.from_user.id, (message.text or query)[:200],
-                          f"(I sent them the {kind}: {query[:100]})")
-    except Exception:
-        pass
     if not media.available():
         bot.reply_to(message, "Downloads are not installed on this server.")
         return
@@ -2289,6 +2335,11 @@ def send_media(message, query, kind):
                         message.chat.id, video,
                         caption=(info.get("title") or "")[:200],
                         reply_to_message_id=message.message_id)
+        try:                                    # remember it only now that it really went out
+            remember_exchange(message.from_user.id, (message.text or query)[:200],
+                              f"(I sent them the {kind}: {query[:100]})")
+        except Exception:
+            pass
         if status is not None:
             try:
                 bot.delete_message(status.chat.id, status.message_id)
@@ -2342,41 +2393,26 @@ def play_command(message):
 
 @bot.message_handler(commands=["lyrics"])
 def lyrics_command(message):
-    """/lyrics on | off | song name (by artist)"""
+    """/lyrics song by artist, or reply to a song with /lyrics"""
     track_chat(message)
-    if lyrics is None:
-        bot.reply_to(message, "Lyrics are not available on this server.")
-        return
     parts = message.text.split(maxsplit=1)
     arg = parts[1].strip() if len(parts) > 1 else ""
     if arg.lower() in ("on", "off"):
-        if message.chat.type != "private" and not (is_boss(message.from_user)
-                                                   or is_group_admin(message)):
-            bot.reply_to(message, "Only group admins can change this.")
-            return
-        if arg.lower() == "off":
-            lyrics_off.add(message.chat.id)
-        else:
-            lyrics_off.discard(message.chat.id)
-        save_json(LYRICS_OFF_FILE, sorted(lyrics_off))
-        bot.reply_to(message, "🎤 Lyrics are now " + ("OFF." if arg.lower() == "off" else "ON."))
+        bot.reply_to(message, "Lyrics aren't sent automatically any more. Ask for them with "
+                              "/lyrics song by artist, or reply \"lyrics\" to a song.")
         return
+    rep = message.reply_to_message
+    aud = getattr(rep, "audio", None) if rep else None
+    if not arg and aud:
+        title, artist, dur = song_from_audio(aud)
+        if title:
+            send_lyrics_for(message, title, artist, dur)
+            return
     if not arg:
-        state = "OFF" if message.chat.id in lyrics_off else "ON"
-        bot.reply_to(message, f"🎤 Lyrics under songs: {state}.\n"
-                              "/lyrics on or /lyrics off to change it, or /lyrics song by artist "
-                              "to get the lyrics of a song.")
+        bot.reply_to(message, "🎤 /lyrics song by artist\nor reply \"lyrics\" to a song I sent.")
         return
-
-    def work():
-        title, artist = music.parse_query(arg) if music else (arg, "")
-        text = lyrics.find(artist, title)
-        if not text:
-            bot.reply_to(message, "I couldn't find lyrics for that. Try: /lyrics song by artist")
-            return
-        bot.send_message(message.chat.id, lyrics.format_message(title, artist, text),
-                         parse_mode="HTML", reply_to_message_id=message.message_id)
-    threading.Thread(target=work, daemon=True).start()
+    title, artist = music.parse_query(arg) if music else (arg, "")
+    send_lyrics_for(message, title, artist)
 
 
 @bot.message_handler(commands=["ytcheck"])
@@ -2908,6 +2944,10 @@ def handle_all_text(message):
             or TAG_PATTERN.search(text)
             or (asking and HANDLE_BOSS_PATTERN.search(text))):
         safe_reply(message, random.choice(CREATOR_REPLIES).format(tag=get_tag()))
+        return
+
+    # Lyrics only when asked: "lyrics for X", or a reply like "find the lyrics" to a song
+    if lyrics_request(message, text):
         return
 
     # Play a song or draw a picture without a command

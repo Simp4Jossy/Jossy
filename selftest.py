@@ -7,12 +7,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 work = tempfile.mkdtemp()                       # never touch the real memory.json / database
 os.chdir(work)
+def _deco(*a, **k):                           # @bot.message_handler(...) keeps the function
+    return lambda f: f
+class _StubBot(MagicMock):
+    def __getattr__(self, name):
+        return _deco if name.endswith("_handler") else super().__getattr__(name)
 for name in ["telebot", "telebot.util", "telebot.types", "telebot.apihelper", "edge_tts",
              "schedule", "yt_dlp", "sympy", "premoji"]:
     try:
         __import__(name)
     except Exception:
         sys.modules[name] = MagicMock()
+        if name == "telebot":
+            sys.modules[name].TeleBot = lambda *a, **k: _StubBot()
 cfg = types.ModuleType("config"); cfg.TELEGRAM_TOKEN = "1:x"; cfg.GROK_API_KEY = "g"; cfg.OWNER_ID = 1
 sys.modules["config"] = cfg
 import bot
@@ -53,10 +60,10 @@ check("stranger prompt knows age and birthday", "October 10th" in sp)
 check("prompt has context + no-guess rules", "CONTEXT:" in sp and "Never guess a number" in sp)
 
 # ---- family: recognition and tagging
-ella = NS(id=7666629978, username="x", first_name="E", is_bot=False)
+ella = NS(id=7666629978, username="x", first_name="E", last_name="", is_bot=False)
 gift = NS(id=9167266301, username="y", first_name="G", is_bot=False)
 drey = NS(id=8729843698, username="z", first_name="D", is_bot=False)
-stranger = NS(id=5, username="nobody", first_name="Sam", is_bot=False)
+stranger = NS(id=5, username="nobody", first_name="Sam", last_name="", is_bot=False)
 check("Ella recognised", bot.known_person(ella) == ("Ella", bot.SISTER_OLDER_REL))
 check("Gift recognised (not Shayla)", bot.known_person(gift) == ("Gift", bot.SISTER_OLDER_REL))
 check("Drey recognised", bot.known_person(drey) == ("Drey", bot.BROTHER_REL))
@@ -92,6 +99,53 @@ out = ask(1010, "$46 to naira", "That's about ₦70,403 at the official rate. St
 check("lookup reply may use 2 sentences", out and "Street rate" in out, out)
 check("lookup line reaches the model", "Looked up just now" in sent[-1][-1]["content"])
 check("slang 'ml' and 'ubu' expand", bot.expand_slang("I did ml ubu") == "I did my love what about you")
+
+# ---- lyrics: never automatic, only when asked
+import inspect, time
+class FakeLy:
+    calls = []
+    @staticmethod
+    def find(artist, title, duration=0):
+        FakeLy.calls.append((artist, title, duration))
+        return None if title.lower() == "nothing" else "la la la"
+    @staticmethod
+    def format_message(track, artist, text):
+        return f"{track}|{artist}|{text}"
+bot.lyrics = FakeLy
+bot.bot = MagicMock()
+check("no automatic lyrics function left", not hasattr(bot, "send_lyrics"))
+check("songs are sent without lyrics", "lyrics" not in inspect.getsource(bot._send_song).lower())
+
+def msg(text, audio=None):
+    rep = (NS(audio=audio, from_user=NS(id=99, username="jaybot", first_name="Jay",
+              last_name="", is_bot=True)) if audio is not None else None)
+    return NS(text=text, chat=NS(id=1, type="private", title=None, username=None),
+              message_id=5, reply_to_message=rep, entities=None, date=0,
+              from_user=stranger)
+song = NS(title="Calm Down (1/2)", performer="Rema", duration=200)
+def asked(text, audio=None):
+    FakeLy.calls.clear(); bot.bot.reset_mock()
+    handled = bot.lyrics_request(msg(text, audio), text)
+    time.sleep(0.25)
+    return handled
+for phrase in ["find the lyrics", "lyrics", "find", "pls find it", "send me the words", "Jay find lyrics pls"]:
+    ok = asked(phrase, song) and FakeLy.calls == [("Rema", "Calm Down", 200)]
+    check(f"reply to a song: {phrase!r}", ok, str(FakeLy.calls))
+check("reply 'that was fire' is not a lyrics request", not asked("that was fire", song))
+check("lyrics reply sends the text", (asked("lyrics", song), bot.bot.send_message.called)[1])
+for phrase in ["lyrics for calm down by rema", "find the lyrics of calm down by rema",
+               "send me lyrics to calm down by rema", "find calm down lyrics", "what are the lyrics for essence"]:
+    check(f"in words: {phrase!r}", asked(phrase) and len(FakeLy.calls) == 1, str(FakeLy.calls))
+for phrase in ["the lyrics are fire", "nice lyrics", "lyrics", "i love this song", "find a restaurant"]:
+    check(f"normal chat ignored: {phrase!r}", not asked(phrase))
+asked("find lyrics for nothing")
+check("not found -> friendly reply", bot.bot.reply_to.called and "Couldn't find" in bot.bot.reply_to.call_args[0][1])
+bot.bot.reset_mock(); bot.lyrics_command(msg("/lyrics on"))
+check("/lyrics on explains the change", "aren't sent automatically" in bot.bot.reply_to.call_args[0][1])
+FakeLy.calls.clear(); bot.lyrics_command(msg("/lyrics essence by wizkid")); time.sleep(0.25)
+check("/lyrics song by artist works", FakeLy.calls and FakeLy.calls[0][1].lower() == "essence", str(FakeLy.calls))
+FakeLy.calls.clear(); bot.lyrics_command(msg("/lyrics", song)); time.sleep(0.25)
+check("/lyrics as a reply to a song works", FakeLy.calls == [("Rema", "Calm Down", 200)], str(FakeLy.calls))
 
 # ---- closers and noise
 for t, expect in [("P", True), ("7", False), ("你好", False), ("ok", True), ("how are you", False)]:
