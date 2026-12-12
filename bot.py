@@ -1452,11 +1452,20 @@ def process_name(message):
 @bot.message_handler(commands=["about"])
 def about(message):
     track_chat(message)
-    bot.send_message(
-        message.chat.id,
-        "Hey! I am Jay, your advanced thinking AI on Telegram 👑\n\n"
-        "I can chat, understand pictures, and listen to voice notes.")
-
+    text = (
+        "Meet Jay 👑 Unbothered, quick-witted and good company.\n\n"
+        "Chat about anything, or put him to work:\n\n"
+        "🎵 Play any song, then ask for the lyrics\n\n"
+        "🎬 Grab YouTube and TikTok videos\n\n"
+        "🖼️ Find real pictures or draw one with AI\n\n"
+        "💱 Live rates and facts (46$ to naira? Done)\n\n"
+        "📖 Bible verses\n\n"
+        "🧠 Group quizzes and leaderboards\n\n"
+        "🛡️ Lock, mute, ban and anti-link/forward for your group\n\n"
+        'Send voice notes or pictures, he gets those too. In groups, just say "Jay".\n\n'
+        "Built by Joseph 🤴"
+    )
+    bot.send_message(message.chat.id, text)
 
 @bot.message_handler(commands=["owner"])
 def owner_command(message):
