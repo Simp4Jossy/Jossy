@@ -147,6 +147,147 @@ check("/lyrics song by artist works", FakeLy.calls and FakeLy.calls[0][1].lower(
 FakeLy.calls.clear(); bot.lyrics_command(msg("/lyrics", song)); time.sleep(0.25)
 check("/lyrics as a reply to a song works", FakeLy.calls == [("Rema", "Calm Down", 200)], str(FakeLy.calls))
 
+# ---- group admin: banner welcome, goodbye, demote, kick, plain-words orders
+import io as _io
+import admin as adm
+reg = {}
+def _rec(*a, **k):
+    def d(f):
+        reg[f.__name__] = f
+        return f
+    return d
+class AdminStub(MagicMock):
+    def __getattr__(self, name):
+        return _rec if name.endswith("_handler") else super().__getattr__(name)
+fb = AdminStub()
+fb.get_me.return_value = NS(id=99, username="JayBot")
+def _gcm(chat_id, uid):
+    status = {1: "creator", 3: "administrator", 8: "administrator"}.get(uid, "member")
+    return NS(status=status, user=NS(id=uid, first_name="Sam", last_name=None))
+fb.get_chat_member = _gcm
+fb.get_user_profile_photos.return_value = NS(total_count=0, photos=[])
+fb.get_chat_member_count.return_value = 342
+fb.get_chat.return_value = NS(permissions=None)
+adm.register_admin_handlers(fb)
+
+def gmsg(text, uid=1, reply_uid=None, entities=None):
+    return NS(text=text, chat=NS(id=-100, type="supergroup", title="JOSSY'S DYNASTY"),
+              from_user=NS(id=uid, first_name="Boss", last_name=None, username="boss", is_bot=False),
+              message_id=3, entities=entities, date=0,
+              reply_to_message=NS(from_user=NS(id=reply_uid, first_name="Sam", last_name=None,
+                                               username="sam", is_bot=False)) if reply_uid else None)
+def reply_text():
+    return fb.reply_to.call_args[0][1] if fb.reply_to.called else ""
+
+fb.reset_mock()
+check("order: 'Jay mute him for 10 minutes' (admin, reply)",
+      adm.natural_command(gmsg("Jay mute him for 10 minutes", 1, 7), "Jay mute him for 10 minutes")
+      and "muted for 10 minutes" in reply_text(), reply_text())
+fb.reset_mock()
+check("order from a non-admin is ignored",
+      not adm.natural_command(gmsg("Jay ban him", 2, 7), "Jay ban him") and not fb.ban_chat_member.called)
+fb.reset_mock()
+check("'jay remove the dishes' is not an order",
+      not adm.natural_command(gmsg("jay remove the dishes", 1), "jay remove the dishes"))
+fb.reset_mock()
+adm.natural_command(gmsg("jay ban him", 1, 7), "jay ban him")
+check("order: ban", fb.ban_chat_member.called and "banned" in reply_text(), reply_text())
+fb.reset_mock()
+adm.natural_command(gmsg("jay kick him", 1, 7), "jay kick him")
+check("order: kick = ban then unban", fb.ban_chat_member.called and fb.unban_chat_member.called)
+fb.reset_mock()
+adm.natural_command(gmsg("jay make him an admin", 1, 7), "jay make him an admin")
+check("order: promote", fb.promote_chat_member.called and "now an admin" in reply_text(), reply_text())
+fb.reset_mock()
+adm.natural_command(gmsg("jay demote him", 1, 8), "jay demote him")
+kw = fb.promote_chat_member.call_args.kwargs if fb.promote_chat_member.called else {}
+check("order: demote removes every right", kw and not any(kw[k] for k in kw if k.startswith("can_"))
+      and "no longer an admin" in reply_text(), str(kw))
+fb.reset_mock()
+adm.natural_command(gmsg("jay demote him", 1, 7), "jay demote him")
+check("demote on a normal member says so", "isn't an admin" in reply_text(), reply_text())
+fb.reset_mock()
+adm.natural_command(gmsg("jay demote him", 1, 1), "jay demote him")
+check("demote on the owner is refused", "owner" in reply_text(), reply_text())
+fb.reset_mock()
+fb.promote_chat_member.side_effect = Exception("not enough rights")
+adm.natural_command(gmsg("/demote", 1, 8), "jay demote him")
+check("demote explains the 'only admins I promoted' limit", "promoted myself" in reply_text(), reply_text())
+fb.promote_chat_member.side_effect = None
+fb.reset_mock()
+adm.natural_command(gmsg("jay lock the group", 1), "jay lock the group")
+check("order: lock the group", fb.set_chat_permissions.called)
+
+# welcome banner
+new_member = NS(id=77, first_name="Ella", last_name=None, username="ella", is_bot=False)
+fb.reset_mock()
+reg["welcome_new_members"](NS(chat=NS(id=-100, type="supergroup", title="JOSSY'S DYNASTY"),
+                              new_chat_members=[new_member]))
+sent = fb.send_photo.call_args if fb.send_photo.called else None
+check("welcome sends a banner photo", sent is not None)
+if sent:
+    photo, cap = sent[0][1], sent.kwargs.get("caption", "")
+    check("banner is a real PNG", photo.getvalue()[:8] == b"\x89PNG\r\n\x1a\n")
+    check("caption tags the person", "tg://user?id=77" in cap and "Ella" in cap, cap)
+    check("caption welcomes them warmly", "elcome" in cap and "glad to have you" in cap, cap)
+fb.reset_mock()
+reg["welcome_new_members"](NS(chat=NS(id=-100, type="supergroup", title="JOSSY'S DYNASTY"),
+                              new_chat_members=[new_member]))
+check("no duplicate welcome within 2 minutes", not fb.send_photo.called and not fb.send_message.called)
+fb.reset_mock()
+reg["welcome_new_members"](NS(chat=NS(id=-100, type="supergroup", title="G"),
+                              new_chat_members=[NS(id=78, first_name="Bot", last_name=None, username="b", is_bot=True)]))
+check("bots are not welcomed", not fb.send_photo.called and not fb.send_message.called)
+real_banner = adm.welcome_banner
+adm.welcome_banner = None
+fb.reset_mock()
+reg["welcome_new_members"](NS(chat=NS(id=-100, type="supergroup", title="G"),
+                              new_chat_members=[NS(id=79, first_name="Drey", last_name=None, username="d", is_bot=False)]))
+check("without Pillow the welcome falls back to text",
+      fb.send_message.called and "tg://user?id=79" in fb.send_message.call_args[0][1])
+adm.welcome_banner = real_banner
+fb.reset_mock()
+real_banner.make_banner, orig_make = (lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))), real_banner.make_banner
+reg["welcome_new_members"](NS(chat=NS(id=-100, type="supergroup", title="G"),
+                              new_chat_members=[NS(id=80, first_name="Gift", last_name=None, username="g", is_bot=False)]))
+check("a banner crash still sends a text welcome", fb.send_message.called)
+real_banner.make_banner = orig_make
+
+# goodbye
+leaver = NS(id=90, first_name="Sam", last_name=None, username="s", is_bot=False)
+chat = NS(id=-100, type="supergroup", title="G")
+fb.reset_mock()
+reg["member_left"](NS(chat=chat, left_chat_member=leaver, from_user=leaver))
+bye = fb.send_message.call_args[0][1] if fb.send_message.called else ""
+check("goodbye when someone leaves by themselves", "tg://user?id=90" in bye, bye)
+fb.reset_mock()
+reg["member_left"](NS(chat=chat, left_chat_member=NS(id=91, first_name="Tom", last_name=None, username="t", is_bot=False),
+                      from_user=NS(id=1, first_name="Boss", last_name=None, is_bot=False)))
+check("no goodbye when an admin removes someone", not fb.send_message.called)
+fb.reset_mock()
+reg["member_left"](NS(chat=chat, left_chat_member=leaver, from_user=leaver))
+check("no repeated goodbye", not fb.send_message.called)
+fb.reset_mock()
+u2 = NS(id=92, first_name="Ann", last_name=None, username="a", is_bot=False)
+reg["welcome_from_update"](NS(chat=chat, from_user=u2, old_chat_member=NS(status="member"),
+                              new_chat_member=NS(status="left", user=u2)))
+check("goodbye also works from chat_member updates", fb.send_message.called)
+
+# tag everyone in words (bot.py)
+calls = []
+bot.tag_all_members = lambda m: calls.append(m.text)
+bot.is_group_admin = lambda m: True
+for phrase, expect in [("Jay tag everyone for the meeting", ["/tagall for the meeting"]),
+                       ("jay tag all", ["/tagall"]), ("tag your sisters", []), ("jay tag all your family", [])]:
+    calls.clear(); bot.natural_tagall(gmsg(phrase), phrase)
+    check(f"tag everyone in words: {phrase!r}", calls == expect, str(calls))
+bot.is_group_admin = lambda m: False
+calls.clear(); bot.natural_tagall(gmsg("jay tag everyone"), "jay tag everyone")
+check("tag everyone: non-admin ignored", calls == [])
+check("text handler is wired to the orders", "admin.natural_command(message, text)" in open(bot.__file__, encoding="utf-8").read())
+check("cmdlist lists /demote and /kick", all(c in __import__("cmdlist").COMMANDS.__repr__() for c in ('"demote"', '"kick"')) or
+      all(c in repr(__import__("cmdlist").COMMANDS) for c in ("demote", "kick")))
+
 # ---- closers and noise
 for t, expect in [("P", True), ("7", False), ("你好", False), ("ok", True), ("how are you", False)]:
     check(f"closer/noise {t!r}", polish.closer_reply("x", t)[0] == expect)

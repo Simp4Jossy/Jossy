@@ -6,3 +6,4 @@ yt-dlp[default,deno]>=2026.3.17
 tzdata
 deno
 sympy
+Pillow>=10.1

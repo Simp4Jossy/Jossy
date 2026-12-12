@@ -1,4 +1,5 @@
 import io
+import copy
 import collections
 import media
 import os
@@ -1493,7 +1494,9 @@ def help_command(message):
         "• /tt - Download a TikTok video\n"
         "• /link - Get this group's link\n\n"
         "Group admins: /lock (lock or unlock the chat), /antilink on or off, "
-        "/ban, /unban, /mute, /unmute, /promote, /tagall\n\n"
+        "/ban, /unban, /kick, /mute, /unmute, /promote, /demote, /tagall\n"
+        "You can also just tell me: \"Jay mute @sam for 10 minutes\", \"demote him\", "
+        "\"lock the group\".\n\n"
         "Just chat with me normally. In groups, call 'Jay' or reply to my "
         "messages. You can also send pictures and voice notes!")
     bot.send_message(message.chat.id, help_text, parse_mode="Markdown")
@@ -1778,6 +1781,30 @@ def tag_all_members(message):
     args = message.text.split(maxsplit=1)
     reason = (args[1].strip() if len(args) > 1 else "Attention everyone! 🍷")[:200]
     threading.Thread(target=_tag_all_work, args=(message, reason), daemon=True).start()
+
+
+TAGALL_WORDS_RX = re.compile(
+    r"^(?:tag|ping|mention|call|summon|alert|wake)\s+(?:up\s+)?(?:all|everyone|everybody|"
+    r"all\s+members|everyone\s+here|the\s+(?:whole\s+)?(?:group|gc|chat|house))\b[\s,:\-]*"
+    r"(?P<reason>.*)$", re.I)
+
+
+def natural_tagall(message, text):
+    """'Jay tag everyone for the meeting' works like /tagall (admins only)."""
+    if not admin:
+        return False
+    m = TAGALL_WORDS_RX.match(admin.strip_lead(text))
+    if not m:
+        return False
+    reason = (m.group("reason") or "").strip(" .!")
+    if re.search(r"\b(your|ur|siblings|family|sisters?|brothers?)\b", reason, re.I):
+        return False                          # that is Jay's own family, handled elsewhere
+    if not is_group_admin(message):
+        return False
+    fake = copy.copy(message)
+    fake.text = ("/tagall " + reason).strip()
+    tag_all_members(fake)
+    return True
 
 
 # ---------------- BROADCAST (owner only) ----------------
@@ -2908,6 +2935,15 @@ def handle_all_text(message):
         return
 
     text = message.text
+
+    # Admin orders in plain words: "Jay mute @sam for 10 minutes", "lock the group",
+    # "demote him", "tag everyone". Same actions as the commands, admins and owner only.
+    if message.chat.type in ("group", "supergroup"):
+        try:
+            if (admin and admin.natural_command(message, text)) or natural_tagall(message, text):
+                return
+        except Exception as e:
+            print(f"plain-words order error: {e}")
 
     user = message.from_user
     boss = is_boss(user)

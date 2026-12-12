@@ -6,9 +6,12 @@ written to the console only, never shown in the chat.
 """
 import os
 import re
+import copy
 import html
+import io
 import json
 import time
+import random
 import threading
 
 from telebot import types
@@ -23,8 +26,112 @@ try:
 except Exception:
     roster = None
 
+try:
+    import welcome_banner
+except Exception:
+    welcome_banner = None
+
 OWNER_ID = (getattr(config, "OWNER_ID", 0) if config else 0) or 5569206259
 ADMIN_STATUSES = ("administrator", "creator")
+
+
+# ---------------------------------------------------------------- plain-words commands
+# "Jay mute @sam for 10 minutes", "jay ban him", "please demote her", "lock the group":
+# the same actions as the slash commands, understood from normal sentences.
+_LEAD_RX = re.compile(
+    r"^(?:hey|hi|yo|oya|ok|okay|so|jay|@\w+|please|pls|abeg|kindly|just|now|go ahead and|go and|"
+    r"can you|could you|will you|would you|i want you to|i need you to|i'd like you to|"
+    r"you should|you need to|you have to|you must|let's|lets)\b[\s,:!\-]*", re.I)
+
+
+def strip_lead(text):
+    """Cuts 'hey Jay, please could you ...' off the front of a sentence."""
+    t = (text or "").strip()
+    for _ in range(6):
+        m = _LEAD_RX.match(t)
+        if not m or m.end() == 0:
+            break
+        t = t[m.end():]
+    return t.strip()
+
+
+_NL_ACTIONS = [
+    ("unban", r"un-?ban\b"),
+    ("unmute", r"(?:un-?mute|unsilence)\b|let\s+\S+\s+(?:talk|speak|chat)\b"),
+    ("demote", r"(?:demote|dethrone|un-?admin)\b|(?:remove|take|strip)\s+(?:the\s+|his\s+|her\s+|their\s+)?admin\b"
+               r"|take\s+admin\s+from\b|remove\s+\S+\s+as\s+(?:an\s+)?admin\b"),
+    ("promote", r"promote\b|make\s+\S+(?:\s+\S+)?\s+(?:an\s+)?admin\b|give\s+\S+\s+admin\b"
+                r"|add\s+\S+\s+as\s+(?:an\s+)?admin\b"),
+    ("mute", r"(?:mute|silence|hush|shush|gag)\b|shut\s+\S+\s+up\b"),
+    ("kick", r"(?:kick|boot|remove|throw\s+out|get\s+rid\s+of)\b"),
+    ("ban", r"(?:ban|blacklist)\b"),
+    ("unlock", r"unlock\b|open\s+(?:up\s+)?(?:the\s+|this\s+)?(?:group|chat|gc)\b"),
+    ("lock", r"lock\s+(?:the\s+|this\s+)?(?:group|chat|gc)\b|lock\s*(?:it|down|up)?\s*[.!]*$"
+             r"|(?:close|shut)\s+(?:down\s+)?(?:the\s+|this\s+)?(?:group|chat|gc)\b"),
+    ("admins", r"(?:show|list|who(?:'s|\s+is|\s+are)|tell\s+me|get)\s+(?:me\s+)?(?:the\s+|all\s+|our\s+|my\s+)?"
+               r"(?:group\s+)?admins?(?:\s+list)?\b|admins?\s+list\b|admins\??$"),
+    ("link", r"(?:give|send|drop|show|get|post)\s+(?:me\s+|us\s+)?(?:the\s+|this\s+|our\s+)?"
+             r"(?:group\s+|invite\s+|chat\s+)?link\b|(?:group|invite)\s+link\b"),
+]
+_NL_RX = [(name, re.compile(p, re.I)) for name, p in _NL_ACTIONS]
+_ANTILINK_RX = re.compile(
+    r"(?:(?:turn|switch)\s+(?P<a>on|off)|(?P<b>enable|activate)|(?P<c>disable|deactivate))\s+"
+    r"(?:the\s+)?anti-?links?\b|anti-?links?\s+(?P<d>on|off)\b", re.I)
+_DURATION_RX = re.compile(r"(\d+)\s*(m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?)\b", re.I)
+_WORD_DURATION_RX = re.compile(r"\b(?:(a|an|one)\s+(minute|hour|day|week)|half\s+an?\s+hour)\b", re.I)
+
+
+def _duration_token(text):
+    """'for 10 minutes' -> '10m', 'an hour' -> '1h'. None if no time was given."""
+    m = _DURATION_RX.search(text)
+    if m:
+        n, unit = int(m.group(1)), m.group(2)[0].lower()
+        return f"{n * 7}d" if unit == "w" else f"{n}{unit}"
+    m = _WORD_DURATION_RX.search(text)
+    if m:
+        if m.group(0).lower().startswith("half"):
+            return "30m"
+        return {"minute": "1m", "hour": "1h", "day": "1d", "week": "7d"}[m.group(2).lower()]
+    return None
+
+
+def parse_natural(text, bot_username=""):
+    """Reads a sentence like 'jay mute @sam for 10 minutes'.
+    Returns {'action': 'mute', 'args': ['@sam', '10m']} or None if it is not an order."""
+    t = (text or "").strip()
+    if not t or len(t) > 160 or t.startswith("/"):
+        return None
+    rest = strip_lead(t)
+    if not rest or "?" in rest:                    # questions are chat, not orders
+        return None
+    action = None
+    m = _ANTILINK_RX.search(rest)
+    if m and m.start() <= 2:
+        on = bool(m.group("a") == "on" or m.group("b") or m.group("d") == "on")
+        return {"action": "antilink", "args": ["on" if on else "off"]}
+    for name, rx in _NL_RX:
+        if rx.match(rest):
+            action = name
+            break
+    if not action:
+        return None
+    bot_at = ("@" + bot_username.lower()) if bot_username else None
+    args = [tok for tok in re.findall(r"@\w{3,32}|(?<!\d)\d{6,}(?!\d)", t)
+            if tok.lower() != bot_at]
+    if action == "mute":
+        d = _duration_token(rest)
+        if d:
+            args.append(d)
+    return {"action": action, "args": args}
+
+
+_natural = {"fn": None}
+
+
+def natural_command(message, text):
+    """True if the sentence was an admin order and was carried out."""
+    fn = _natural["fn"]
+    return bool(fn and fn(message, text))
 
 
 def register_admin_handlers(bot, after_antilink=None):
@@ -603,6 +710,55 @@ def register_admin_handlers(bot, after_antilink=None):
         except Exception as e:
             fail(message, e, "Add New Admins")
 
+    # ------------------------------------------------------------ demote / kick
+    @bot.message_handler(commands=["demote"])
+    def demote_user(message):
+        target = begin(message)
+        if not target:
+            return
+        name, status = lookup(message.chat.id, target)
+        who = tag(target, name)
+        if status == "creator":
+            say(message, "⚠️ I can't demote the group owner.")
+            return
+        if status not in ADMIN_STATUSES:
+            say(message, f"{who} isn't an admin.")
+            return
+        try:
+            bot.promote_chat_member(
+                message.chat.id, target,
+                is_anonymous=False, can_manage_chat=False, can_delete_messages=False,
+                can_manage_video_chats=False, can_restrict_members=False,
+                can_promote_members=False, can_change_info=False,
+                can_invite_users=False, can_pin_messages=False)
+            say(message, f"⬇️ {who} is no longer an admin.")
+        except Exception as e:
+            print(f"[admin] demote failed: {e}")
+            s = str(e).lower()
+            if "rights" in s or "admin_required" in s or "not enough" in s or "can't" in s:
+                say(message, f"⚠️ I can only demote admins that I promoted myself. "
+                             f"Remove {who} from the admin list in the group settings.")
+            else:
+                say(message, explain(e, "Add New Admins"))
+
+    @bot.message_handler(commands=["kick"])
+    def kick_user(message):
+        """Removes someone but lets them come back (a ban that is lifted straight away)."""
+        target = begin(message)
+        if not target:
+            return
+        name, status = lookup(message.chat.id, target)
+        who = tag(target, name)
+        if status in ADMIN_STATUSES:
+            say(message, f"{who} is an admin, so I can't kick them.")
+            return
+        try:
+            bot.ban_chat_member(message.chat.id, target)
+            bot.unban_chat_member(message.chat.id, target, only_if_banned=True)
+            say(message, f"👢 {who} has been kicked. They can join again with a link.")
+        except Exception as e:
+            fail(message, e, "Ban Users")
+
     # ------------------------------------------------------------ lock / unlock
     # /lock  -> only admins can send messages.  /unlock -> back to how it was.
     LOCK_FILE = "locked_groups.json"
@@ -789,13 +945,54 @@ def register_admin_handlers(bot, after_antilink=None):
         title = html.escape((chat.title if chat else message.chat.title) or "this group", quote=False)
         say(message, f"🔗 <b>{title}</b>\n<blockquote>{link}</blockquote>")
 
-    # ------------------------------------------------------------ welcome
+    # ------------------------------------------------------------ welcome / goodbye
     welcome_lock = threading.Lock()
     welcomed = {}             # (chat_id, user_id) -> time of last welcome
-    last_welcome = {}         # chat_id -> message_id of my last welcome
+    last_welcome = {}         # chat_id -> message ids of my last welcome(s)
+    said_bye = {}             # (chat_id, user_id) -> time of last goodbye
+    last_bye = {}             # chat_id -> message id of my last goodbye
+
+    WELCOME_LINES = [
+        "Welcome, {who}! We're glad to have you here 🍷",
+        "{who} just walked in 👑 Welcome, we're glad to have you.",
+        "Welcome to {title}, {who}. We're glad to have you 🤍",
+    ]
+    GOODBYE_LINES = [
+        "👋 {who} has left. Take care out there.",
+        "{who} just left the group. We'll miss you 🤍",
+        "Safe journey, {who} 👋",
+    ]
+
+    def profile_photo(user_id):
+        """The biggest profile picture as bytes, or None (no photo or hidden by privacy)."""
+        try:
+            photos = bot.get_user_profile_photos(user_id, limit=1)
+            if photos.total_count and photos.photos:
+                info = bot.get_file(photos.photos[0][-1].file_id)
+                return bot.download_file(info.file_path)
+        except Exception as e:
+            print(f"[admin] profile photo unavailable: {e}")
+        return None
+
+    def welcome_one(chat, member, count):
+        """Banner with their picture, caption tags them. Text only if the banner fails."""
+        title = html.escape(chat.title or "the group", quote=False)
+        who = tag(member.id, member.first_name)
+        caption = random.choice(WELCOME_LINES).format(who=who, title=f"<b>{title}</b>")
+        if welcome_banner and welcome_banner.available():
+            try:
+                name = " ".join(filter(None, [member.first_name, member.last_name]))
+                png = welcome_banner.make_banner(profile_photo(member.id), name,
+                                                 chat.title or "the group", count)
+                pic = io.BytesIO(png)
+                pic.name = "welcome.png"
+                return bot.send_photo(chat.id, pic, caption=caption, parse_mode="HTML")
+            except Exception as e:
+                print(f"[admin] banner failed, sending text instead: {e}")
+        return bot.send_message(chat.id, caption, parse_mode="HTML")
 
     def send_welcome(chat, members):
-        """One welcome message for one or more people. Skips repeats and bots."""
+        """Welcome banner for each new person (up to 3), tagging them. Skips repeats and bots."""
         with welcome_lock:
             fresh = []
             now = time.time()
@@ -811,28 +1008,71 @@ def register_admin_handlers(bot, after_antilink=None):
             if len(welcomed) > 2000:
                 for k in [k for k, v in welcomed.items() if now - v > 600]:
                     welcomed.pop(k, None)
-
-            title = html.escape(chat.title or "the group", quote=False)
-            lines = [f"Hey {tag(m.id, m.first_name)} welcome to {title} we're glad to have you, "
-                     "I hope you enjoy your stay." for m in fresh]
-            text = "\n\n".join(lines)
-
-            old = last_welcome.pop(chat.id, None)
-            if old:                       # keep the chat clean: one welcome at a time
+            old = last_welcome.pop(chat.id, [])
+            for mid in old:                # keep the chat clean: one welcome at a time
                 try:
-                    bot.delete_message(chat.id, old)
+                    bot.delete_message(chat.id, mid)
                 except Exception:
                     pass
+        try:
+            count = bot.get_chat_member_count(chat.id)
+        except Exception:
+            count = None
+        sent_ids = []
+        if len(fresh) <= 3:
+            for i, m in enumerate(fresh):
+                try:
+                    sent = welcome_one(chat, m, (count - len(fresh) + 1 + i) if count else None)
+                    sent_ids.append(sent.message_id)
+                except Exception as e:
+                    print(f"[admin] welcome error: {e}")
+        else:                              # a crowd: one tagged message
+            title = html.escape(chat.title or "the group", quote=False)
+            names = ", ".join(tag(m.id, m.first_name) for m in fresh[:30])
             try:
-                sent = bot.send_message(chat.id, text, parse_mode="HTML")
-                last_welcome[chat.id] = sent.message_id
+                sent = bot.send_message(
+                    chat.id, f"Welcome to <b>{title}</b>, {names}! We're glad to have you 🍷",
+                    parse_mode="HTML")
+                sent_ids.append(sent.message_id)
             except Exception as e:
                 print(f"[admin] welcome error: {e}")
+        if sent_ids:
+            last_welcome[chat.id] = sent_ids
+
+    def send_goodbye(chat, user):
+        """A short goodbye when someone leaves on their own (not when they are removed)."""
+        if user is None or user.is_bot or user.id == my_id():
+            return
+        with welcome_lock:
+            now = time.time()
+            if now - said_bye.get((chat.id, user.id), 0) < 120:
+                return
+            said_bye[(chat.id, user.id)] = now
+            if len(said_bye) > 2000:
+                for k in [k for k, v in said_bye.items() if now - v > 600]:
+                    said_bye.pop(k, None)
+            old = last_bye.pop(chat.id, None)
+        if old:
+            try:
+                bot.delete_message(chat.id, old)
+            except Exception:
+                pass
+        text = random.choice(GOODBYE_LINES).format(who=tag(user.id, user.first_name))
+        try:
+            sent = bot.send_message(chat.id, text, parse_mode="HTML")
+            last_bye[chat.id] = sent.message_id
+        except Exception as e:
+            print(f"[admin] goodbye error: {e}")
 
     @bot.message_handler(content_types=["left_chat_member"])
     def member_left(message):
-        if roster and message.chat.type in ("group", "supergroup") and message.left_chat_member:
+        if message.chat.type not in ("group", "supergroup") or not message.left_chat_member:
+            return
+        if roster:
             roster.remove(message.chat.id, message.left_chat_member.id)
+        # said goodbye only if they left themselves (an admin removing them stays quiet)
+        if message.from_user and message.from_user.id == message.left_chat_member.id:
+            send_goodbye(message.chat, message.left_chat_member)
 
     @bot.message_handler(content_types=["new_chat_members"])
     def welcome_new_members(message):
@@ -859,8 +1099,45 @@ def register_admin_handlers(bot, after_antilink=None):
                 if roster:
                     roster.add(update.chat.id, new.user)
                 send_welcome(update.chat, [new.user])
-            elif was_in and not now_in and roster:
-                roster.remove(update.chat.id, new.user.id)
+            elif was_in and not now_in:
+                if roster:
+                    roster.remove(update.chat.id, new.user.id)
+                if new.status == "left" and update.from_user.id == new.user.id:
+                    send_goodbye(update.chat, new.user)
     except AttributeError:
         print("[admin] this telebot version has no chat_member_handler; "
               "welcome works from join messages only.")
+
+    # ------------------------------------------------------------ plain-words orders
+    def natural_impl(message, text):
+        if message.chat.type not in ("group", "supergroup") or message.from_user is None:
+            return False
+        try:
+            if "bot_username" not in cache:
+                cache["bot_username"] = bot.get_me().username or ""
+            intent = parse_natural(text, cache["bot_username"])
+        except Exception as e:
+            print(f"[admin] natural parse error: {e}")
+            return False
+        if not intent:
+            return False
+        if not allowed(message):          # not an admin: just chat normally, no scolding
+            return False
+        action, args = intent["action"], intent["args"]
+        if action in ("ban", "unban", "mute", "unmute", "promote", "demote", "kick") and not args:
+            has_entity = any(e.type == "text_mention" for e in (message.entities or []))
+            says_who = re.search(r"\b(him|her|them|this|that|user|member|guy|girl|person|dude|man|boy|one)\b",
+                                 strip_lead(text), re.I)
+            if message.reply_to_message is None and not has_entity and not says_who:
+                return False                  # "remove the dishes" is not an order
+        fake = copy.copy(message)
+        fake.text = " ".join(["/" + action] + args).strip()
+        print(f"[admin] plain-words order from {message.from_user.id}: {fake.text!r}")
+        handlers = {"ban": ban_user, "unban": unban_user, "mute": mute_user,
+                    "unmute": unmute_user, "promote": promote_user, "demote": demote_user,
+                    "kick": kick_user, "lock": lock_group, "unlock": unlock_group,
+                    "admins": list_admins, "link": group_link, "antilink": antilink_command}
+        handlers[action](fake)
+        return True
+
+    _natural["fn"] = natural_impl
